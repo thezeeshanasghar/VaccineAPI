@@ -1041,6 +1041,14 @@ namespace VaccineAPI.Controllers
                         // always recordable (§2.8 exception). AdministerSync handles the give-at-zero
                         // case (records, floors Count at 0, flags NeedsReconcile). The old
                         // Count<=0 rejection is removed for the consuming path.
+                        // The picked batch must be the deducted batch — refuse rather than swap.
+                        var pickedBatchProblem = decision.ConsumesStock
+                            ? _inventory.PickedBatchProblem(scheduleDTO.BrandId.Value, onlineClinicId,
+                                scheduleDTO.Lot, scheduleDTO.Expiry, scheduleDTO.GivenDate.Value)
+                            : null;
+                        if (pickedBatchProblem != null)
+                            return new Response<ScheduleDTO>(false, pickedBatchProblem, null);
+
                         _inventory.AdministerSync(dbBrandInventory, onlineClinicId, dbSchedule.Id,
                             scheduleDTO.GivenDate.Value, scheduleDTO.PaId,
                             decision.ConsumesStock, decision.Reason, out giveConsumedStockId,
@@ -3238,6 +3246,14 @@ namespace VaccineAPI.Controllers
 
                                 // v2: never hard-block on zero stock (§2.8 exception) — the give-at-zero
                                 // path records, floors Count at 0, and flags NeedsReconcile.
+                                // The picked batch must be the deducted batch — refuse the whole bulk rather than swap.
+                                var bulkPickedBatchProblem = bulkDecision.ConsumesStock
+                                    ? _inventory.PickedBatchProblem(scheduleBrand.BrandId.Value, onlineClinicId,
+                                        scheduleBrand.Lot, scheduleBrand.Expiry, scheduleDTO.GivenDate!.Value)
+                                    : null;
+                                if (bulkPickedBatchProblem != null)
+                                    return new Response<ScheduleDTO>(false, bulkPickedBatchProblem, null);
+
                                 _inventory.AdministerSync(brandInventory, onlineClinicId, schedule.Id,
                                     scheduleDTO.GivenDate!.Value, scheduleDTO.PaId,
                                     bulkDecision.ConsumesStock, bulkDecision.Reason, out bulkConsumedStockId,

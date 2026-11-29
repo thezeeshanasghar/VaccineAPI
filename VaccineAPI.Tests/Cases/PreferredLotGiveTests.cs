@@ -7,7 +7,7 @@ using static VaccineAPI.Tests.Infrastructure.Kit;
 
 namespace VaccineAPI.Tests.Cases;
 
-// A give honours the batch the nurse chose; anything unusable falls back to FEFO (never rejected).
+// A give deducts the batch the nurse chose; blank = FEFO; a chosen batch that is not usable is refused, never swapped.
 public class PreferredLotGiveTests
 {
     static int? GiveWith(StockWorld w, string? lot, DateTime? expiry, long scheduleId)
@@ -38,8 +38,7 @@ public class PreferredLotGiveTests
     [Theory]
     [InlineData(null)]
     [InlineData("")]
-    [InlineData("NOT-A-LOT")]
-    public void BlankOrUnknownLot_FallsBackToFefo(string? lot)
+    public void BlankLot_FallsBackToFefo(string? lot)
     {
         using var w = new StockWorld();
         w.PostBill(w.ClinicA, 3, 10, "L1");
@@ -66,13 +65,27 @@ public class PreferredLotGiveTests
     }
 
     [Fact]
-    public void ExpiredLot_NeverGiven_EvenWhenChosen_FallsBackToUnexpired()
+    public void UnknownLot_IsRefused_NeverSwappedForFefo()
+    {
+        using var w = new StockWorld();
+        w.PostBill(w.ClinicA, 3, 10, "L1");
+        using (var db = w.NewContext())
+            Assert.NotNull(new InventoryTransactionService(db).PickedBatchProblem(w.BrandId, w.ClinicA, "NOT-A-LOT", null, StockWorld.Today));
+        Assert.Throws<InvalidOperationException>(() => GiveWith(w, "NOT-A-LOT", null, 9102));
+        using var db2 = w.NewContext();
+        Assert.Equal(3, db2.Stocks.AsNoTracking().Single(s => s.BatchLot == "L1").Quantity);
+    }
+
+    [Fact]
+    public void ExpiredLot_NeverGiven_EvenWhenChosen_IsRefused()
     {
         using var w = new StockWorld();
         Assert.True(w.CreateBill(w.ClinicA, 0, Line(w.BrandId, "OLD", 2, 10, expiry: new DateTime(2020, 1, 1))).o.IsSuccess);
         w.PostBill(w.ClinicA, 3, 10, "GOOD");
-        var id = GiveWith(w, "OLD", null, 9104);
-        Assert.Equal("GOOD", LotOf(w, id));
+        Assert.Throws<InvalidOperationException>(() => GiveWith(w, "OLD", null, 9104));
+        using var db = w.NewContext();
+        Assert.Equal(2, db.Stocks.AsNoTracking().Single(s => s.BatchLot == "OLD").Quantity);
+        Assert.Equal(3, db.Stocks.AsNoTracking().Single(s => s.BatchLot == "GOOD").Quantity);
     }
 
     [Fact]

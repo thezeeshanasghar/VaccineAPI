@@ -216,6 +216,26 @@ namespace VaccineAPI.Services
             return usable.OrderBy(s => s.Expiry.HasValue ? 0 : 1).ThenBy(s => s.Expiry).ThenBy(s => s.Id).ToList();
         }
 
+        // The usable batch matching the operator's pick: same lot and, when given, same expiry day.
+        private static Stock? MatchPickedBatch(List<Stock> usable, string lot, DateTime? expiry) =>
+            usable.FirstOrDefault(s => (s.BatchLot ?? "").Trim() == lot
+                && (!expiry.HasValue || (s.Expiry.HasValue && s.Expiry.Value.Date == expiry.Value.Date)));
+
+        // Give-time check, run before AdministerSync: null when the picked batch can be deducted (or no
+        // batch was picked, or there is no usable stock at all → the existing unbatched path). Otherwise
+        // the message to refuse the give with — the picked batch ran out, expired, or is not at this clinic.
+        public string? PickedBatchProblem(long brandId, long clinicId, string? lot, DateTime? expiry, DateTime asOf)
+        {
+            var lotHint = (lot ?? "").Trim();
+            if (lotHint.Length == 0) return null;
+            var usable = UsableBatches(brandId, clinicId, asOf);
+            if (usable.Count == 0 || MatchPickedBatch(usable, lotHint, expiry) != null) return null;
+            var brand = _db.Brands.Where(b => b.Id == brandId).Select(b => b.Name).FirstOrDefault() ?? "this vaccine";
+            var clinic = _db.Clinics.Where(c => c.Id == clinicId).Select(c => c.Name).FirstOrDefault() ?? "this clinic";
+            var exp = expiry.HasValue ? $" (exp {expiry.Value:dd-MM-yyyy})" : "";
+            return $"{brand} batch {lotHint}{exp} is no longer available at {clinic} (used up, expired or not in this clinic's stock). Nothing was saved. Reopen this screen to reload batches and pick again.";
+        }
+
         // Plan drawing `quantity` units of a lot: usable batches of that lot at the clinic, earliest
         // expiry first (an expiry given by the client narrows the choice when it matches). `planned`
         // carries what earlier lines of the SAME request already claimed from each batch, so two lines
@@ -831,23 +851,18 @@ namespace VaccineAPI.Services
             }
 
             var usable = UsableBatches(brandId, clinicId, eventDate);
-            // Honour the batch the nurse chose (batch picker / typed lot) when it is a usable batch of
-            // this brand at this clinic; its expiry narrows the choice among same-lot rows. Anything
-            // that doesn't match (blank, stale, other brand's lot) falls back to FEFO — a give is
-            // never rejected over a lot hint.
-            Stock? src = null;
+            // Deduct the batch the nurse chose (batch picker). Blank = FEFO. A chosen batch that is not
+            // usable while other batches are is never swapped for another one: callers refuse the give
+            // first (PickedBatchProblem); this throw is the backstop.
+            Stock? src;
             var lotHint = (preferredLot ?? "").Trim();
             if (lotHint.Length > 0)
             {
-                var sameLot = usable.Where(s => (s.BatchLot ?? "").Trim() == lotHint).ToList();
-                if (preferredExpiry.HasValue)
-                {
-                    var sameExpiry = sameLot.Where(s => s.Expiry.HasValue && s.Expiry.Value.Date == preferredExpiry.Value.Date).ToList();
-                    if (sameExpiry.Count > 0) sameLot = sameExpiry;
-                }
-                src = sameLot.FirstOrDefault();
+                src = MatchPickedBatch(usable, lotHint, preferredExpiry);
+                if (src == null && usable.Count > 0)
+                    throw new InvalidOperationException($"Picked batch {lotHint} is not usable; refusing to deduct a different batch.");
             }
-            src ??= usable.FirstOrDefault();
+            else src = usable.FirstOrDefault();
             if (src == null)
             {
                 RecordPendingUse(doctorId, clinicId, brandId, scheduleId, eventDate, createdByPaId, decisionReason);

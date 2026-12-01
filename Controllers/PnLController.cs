@@ -20,6 +20,9 @@ namespace VaccineAPI.Controllers
     {
         private readonly Context _db;
 
+        // Shown as its own direct-expense category: units written off as wastage/breakage/expiry.
+        private const string StockLossCategory = "Stock Loss";
+
         public PnLController(Context db)
         {
             _db = db;
@@ -43,24 +46,34 @@ namespace VaccineAPI.Controllers
             if (from > to)
                 return Ok(new { IsSuccess = false, Message = "Invalid date range" });
 
+            // Always load EVERY clinic of the doctor: the shared-expense split must be computed
+            // across all clinics, even when the caller asks for one. The clinicId filter is applied
+            // only to what is returned (see `shown` below).
             var clinics = await _db.Clinics
-                .Where(c => c.DoctorId == doctorId && (clinicId == null || c.Id == clinicId))
+                .Where(c => c.DoctorId == doctorId)
                 .Select(c => new { c.Id, c.Name })
                 .ToListAsync();
 
-            if (clinics.Count == 0)
+            if (clinics.Count == 0 || (clinicId != null && !clinics.Any(c => c.Id == clinicId)))
                 return Ok(new { IsSuccess = false, Message = "No clinics found" });
 
             var clinicIds = clinics.Select(c => c.Id).ToList();
 
-            // --- Vaccine revenue/cost: Schedules given in range, grouped by clinic ---
+            // --- Vaccine revenue/cost: doses given in range, attributed to the clinic whose stock
+            // was used (StockClinicId) so revenue and VaccineCost land on the same clinic. Falls back
+            // to the child's clinic only for rows that never recorded a stock clinic.
             var scheduleRows = await _db.Schedules
-                .Where(s => clinicIds.Contains(s.Child.ClinicId)
+                .Where(s => clinicIds.Contains(s.StockClinicId ?? s.Child.ClinicId)
                     && s.IsDone == true
                     && s.GivenDate.HasValue
                     && s.GivenDate.Value.Date >= from
                     && s.GivenDate.Value.Date <= to)
-                .Select(s => new { ClinicId = s.Child.ClinicId, Amount = s.Amount ?? 0, VaccineCost = s.VaccineCost ?? 0 })
+                .Select(s => new
+                {
+                    ClinicId = s.StockClinicId ?? s.Child.ClinicId,
+                    Amount = s.Amount ?? 0,
+                    VaccineCost = s.VaccineCost ?? 0
+                })
                 .ToListAsync();
 
             // --- Consultation income: InvoiceSubmissions in range, excluding cancelled/reversed ---
@@ -73,7 +86,7 @@ namespace VaccineAPI.Controllers
                 .Select(x => new { ClinicId = x.ClinicId ?? 0, x.ConsultationFee })
                 .ToListAsync();
 
-            // --- Direct sales in range ---
+            // --- Direct sales in range (a reversed sale is hard-deleted, so it drops out) ---
             var directSaleRows = await _db.DirectSales
                 .Where(d => clinicIds.Contains(d.ClinicId)
                     && d.SaleDate.Date >= from
@@ -81,57 +94,74 @@ namespace VaccineAPI.Controllers
                 .Select(d => new { d.ClinicId, d.TotalSaleValue, d.TotalCostValue, d.Profit })
                 .ToListAsync();
 
-            // --- Expenses: direct (per-clinic, not shared) ---
-            var directExpenseRows = await _db.Expenses
-                .Where(e => e.DoctorId == doctorId
-                    && e.IsShared == false
-                    && e.ClinicId.HasValue
-                    && clinicIds.Contains(e.ClinicId.Value)
-                    && e.ExpenseDate.Date >= from
-                    && e.ExpenseDate.Date <= to)
+            // --- Stock write-offs (AdjustLoss / Wastage / Expiry) in range, at batch unit cost.
+            // A write-off that was later reversed is excluded entirely (it never happened).
+            var lossTypes = new[]
+            {
+                InventoryTransactionType.AdjustLoss,
+                InventoryTransactionType.Wastage,
+                InventoryTransactionType.Expiry
+            };
+            var reversedIds = _db.InventoryTransactions
+                .Where(t => t.ReversesTransactionId != null)
+                .Select(t => t.ReversesTransactionId);
+            var lossRows = await _db.InventoryTransactions
+                .Where(t => t.DoctorId == doctorId
+                    && clinicIds.Contains(t.ClinicId)
+                    && lossTypes.Contains(t.SourceType)
+                    && t.QuantityDelta < 0
+                    && t.EventDate.Date >= from
+                    && t.EventDate.Date <= to
+                    && !reversedIds.Contains(t.Id))
+                .Select(t => new { t.ClinicId, Cost = -t.QuantityDelta * (t.UnitCost ?? 0) })
                 .ToListAsync();
 
-            // --- Expenses: shared (doctor-level) ---
-            var sharedExpenseRows = await _db.Expenses
+            // --- Expenses. Every mode takes rows dated inside the range. Depreciated mode also
+            // takes capital items bought BEFORE the range: their useful life may still be running,
+            // and ExpenseEffectiveAmount returns 0 for any whose life ended before `from`.
+            var expenseRows = await _db.Expenses
                 .Where(e => e.DoctorId == doctorId
-                    && e.IsShared == true
-                    && e.ExpenseDate.Date >= from
-                    && e.ExpenseDate.Date <= to)
+                    && e.ExpenseDate.Date <= to
+                    && (e.ExpenseDate.Date >= from
+                        || (mode == "depreciated" && e.ExpenseType == "Capital")))
                 .ToListAsync();
 
-            // Apply expense-mode filtering/adjustment (capital handling)
+            var directExpenseRows = expenseRows
+                .Where(e => !e.IsShared && e.ClinicId.HasValue && clinicIds.Contains(e.ClinicId.Value))
+                .ToList();
+            var sharedExpenseRows = expenseRows.Where(e => e.IsShared).ToList();
+
             decimal ExpenseEffectiveAmount(Expense e)
             {
+                var date = e.ExpenseDate.Date;
+
                 if (e.ExpenseType != "Capital")
-                    return e.Amount;
+                    return (date >= from && date <= to) ? e.Amount : 0m;
 
                 if (mode == "operational")
                     return 0m;
 
                 if (mode == "fullcapital")
-                    return e.Amount;
+                    return (date >= from && date <= to) ? e.Amount : 0m;
 
-                // depreciated: prorate within [from, to] based on monthly depreciation
+                // depreciated: straight-line by day over the asset's life, so the full life sums
+                // to exactly e.Amount. Charge only the days of that life that fall inside [from, to].
                 var lifeMonths = (e.ExpectedLifeYrs.HasValue && e.ExpectedLifeYrs.Value > 0)
                     ? e.ExpectedLifeYrs.Value * 12m
                     : 12m;
-                var monthlyDeprn = e.Amount / lifeMonths;
+                var lifeDays = (int)Math.Round(lifeMonths * 30.4375m);
+                if (lifeDays < 1) lifeDays = 1;
+                var lifeEnd = date.AddDays(lifeDays - 1);
 
-                var assetStart = e.ExpenseDate.Date;
-                var overlapStart = assetStart > from ? assetStart : from;
-                if (overlapStart > to) return 0m;
-
-                var totalLifeMonthsCapped = lifeMonths;
-                var assetEnd = assetStart.AddMonths((int)Math.Ceiling((double)totalLifeMonthsCapped));
-                var overlapEnd = assetEnd < to ? assetEnd : to;
+                var overlapStart = date > from ? date : from;
+                var overlapEnd = lifeEnd < to ? lifeEnd : to;
                 if (overlapEnd < overlapStart) return 0m;
 
                 var overlapDays = (overlapEnd - overlapStart).Days + 1;
-                var dailyDeprn = monthlyDeprn / 30.4375m; // average days per month
-                return Math.Round(dailyDeprn * overlapDays, 2);
+                return Math.Round(e.Amount / lifeDays * overlapDays, 2);
             }
 
-            // --- Build per-clinic breakdown ---
+            // --- Build per-clinic breakdown (all clinics) ---
             var breakdowns = new List<PnLClinicBreakdownDTO>();
 
             foreach (var clinic in clinics)
@@ -156,8 +186,8 @@ namespace VaccineAPI.Controllers
 
                 dto.TotalIncome = dto.VaccineProfit + dto.ConsultationIncome + dto.DirectSaleProfit;
 
-                var clinicDirectExpenses = directExpenseRows.Where(e => e.ClinicId == clinic.Id).ToList();
-                var categoryGroups = clinicDirectExpenses
+                var categoryGroups = directExpenseRows
+                    .Where(e => e.ClinicId == clinic.Id)
                     .GroupBy(e => e.Category)
                     .Select(g => new PnLCategoryAmountDTO
                     {
@@ -166,27 +196,30 @@ namespace VaccineAPI.Controllers
                     })
                     .Where(c => c.Amount != 0)
                     .ToList();
+
+                var stockLoss = Math.Round(lossRows.Where(l => l.ClinicId == clinic.Id).Sum(l => l.Cost), 2);
+                if (stockLoss != 0)
+                    categoryGroups.Add(new PnLCategoryAmountDTO { Category = StockLossCategory, Amount = stockLoss });
+
                 dto.ExpensesByCategory = categoryGroups;
                 dto.DirectExpenses = categoryGroups.Sum(c => c.Amount);
 
                 breakdowns.Add(dto);
             }
 
-            // --- Shared expense allocation by revenue share ---
+            // --- Shared expense allocation by income share, among clinics with POSITIVE income only.
+            // A loss-making clinic gets 0% (never a negative share, which would credit it and push
+            // the others above 100%). If no clinic has positive income, split equally.
             var sharedExpensesTotal = sharedExpenseRows.Sum(e => ExpenseEffectiveAmount(e));
-            var totalIncomeAllClinics = breakdowns.Sum(b => b.TotalIncome);
+            var positiveIncomeTotal = breakdowns.Where(b => b.TotalIncome > 0).Sum(b => b.TotalIncome);
 
             foreach (var dto in breakdowns)
             {
                 decimal sharePercent;
-                if (totalIncomeAllClinics != 0)
-                {
-                    sharePercent = dto.TotalIncome / totalIncomeAllClinics;
-                }
+                if (positiveIncomeTotal > 0)
+                    sharePercent = dto.TotalIncome > 0 ? dto.TotalIncome / positiveIncomeTotal : 0m;
                 else
-                {
-                    sharePercent = breakdowns.Count > 0 ? 1m / breakdowns.Count : 0m;
-                }
+                    sharePercent = 1m / breakdowns.Count;
 
                 dto.SharedExpenseSharePercent = Math.Round(sharePercent * 100m, 2);
                 dto.SharedExpenseShare = Math.Round(sharedExpensesTotal * sharePercent, 2);
@@ -194,31 +227,40 @@ namespace VaccineAPI.Controllers
                 dto.NetPnL = dto.TotalIncome - dto.TotalExpenses;
             }
 
+            // --- Apply the clinic filter only now, after the split. ---
+            var shown = clinicId == null
+                ? breakdowns
+                : breakdowns.Where(b => b.ClinicId == clinicId).ToList();
+
+            // Shared expenses carried by the shown clinic(s); category lines scaled to that portion.
+            var shownSharedTotal = shown.Sum(b => b.SharedExpenseShare);
+            var sharedFactor = sharedExpensesTotal != 0 ? shownSharedTotal / sharedExpensesTotal : 0m;
+
             var sharedExpensesByCategory = sharedExpenseRows
                 .GroupBy(e => e.Category)
                 .Select(g => new PnLCategoryAmountDTO
                 {
                     Category = g.Key,
-                    Amount = g.Sum(e => ExpenseEffectiveAmount(e))
+                    Amount = Math.Round(g.Sum(e => ExpenseEffectiveAmount(e)) * sharedFactor, 2)
                 })
                 .Where(c => c.Amount != 0)
                 .ToList();
 
             var consolidated = new PnLTotalsDTO
             {
-                TotalVaccineRevenue = breakdowns.Sum(b => b.VaccineRevenue),
-                TotalVaccineCost = breakdowns.Sum(b => b.VaccineCost),
-                TotalVaccineProfit = breakdowns.Sum(b => b.VaccineProfit),
-                TotalConsultationIncome = breakdowns.Sum(b => b.ConsultationIncome),
-                TotalDirectSaleRevenue = breakdowns.Sum(b => b.DirectSaleRevenue),
-                TotalDirectSaleCost = breakdowns.Sum(b => b.DirectSaleCost),
-                TotalDirectSaleProfit = breakdowns.Sum(b => b.DirectSaleProfit),
-                TotalIncome = totalIncomeAllClinics,
-                TotalDirectExpenses = breakdowns.Sum(b => b.DirectExpenses),
-                SharedExpensesTotal = sharedExpensesTotal,
+                TotalVaccineRevenue = shown.Sum(b => b.VaccineRevenue),
+                TotalVaccineCost = shown.Sum(b => b.VaccineCost),
+                TotalVaccineProfit = shown.Sum(b => b.VaccineProfit),
+                TotalConsultationIncome = shown.Sum(b => b.ConsultationIncome),
+                TotalDirectSaleRevenue = shown.Sum(b => b.DirectSaleRevenue),
+                TotalDirectSaleCost = shown.Sum(b => b.DirectSaleCost),
+                TotalDirectSaleProfit = shown.Sum(b => b.DirectSaleProfit),
+                TotalIncome = shown.Sum(b => b.TotalIncome),
+                TotalDirectExpenses = shown.Sum(b => b.DirectExpenses),
+                SharedExpensesTotal = shownSharedTotal,
                 SharedExpensesByCategory = sharedExpensesByCategory,
-                TotalExpenses = breakdowns.Sum(b => b.DirectExpenses) + sharedExpensesTotal,
-                NetPnL = breakdowns.Sum(b => b.NetPnL)
+                TotalExpenses = shown.Sum(b => b.TotalExpenses),
+                NetPnL = shown.Sum(b => b.NetPnL)
             };
 
             var response = new PnLResponseDTO
@@ -226,7 +268,7 @@ namespace VaccineAPI.Controllers
                 FromDate = from,
                 ToDate = to,
                 ExpenseMode = mode,
-                Clinics = breakdowns,
+                Clinics = shown,
                 Consolidated = consolidated
             };
 

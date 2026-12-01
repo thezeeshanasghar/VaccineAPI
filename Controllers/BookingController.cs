@@ -124,6 +124,19 @@ namespace VaccineAPI.Controllers
                     CreatedAt = DateTime.UtcNow
                 };
 
+                // Dedupe a double tap / retry: the same child's Pending request of the same type for the
+                // same preferred day, made in the last 10 minutes, is returned as-is. No second row,
+                // Sheet line, doctor notification or email (twins 162/163/164 etc., 2026-12-01).
+                var dupeSince = DateTime.UtcNow.AddMinutes(-10);
+                var preferredDay = booking.PreferredDate.HasValue ? booking.PreferredDate.Value.Date : (DateTime?)null;
+                var recent = await _db.Bookings
+                    .Where(b => b.ChildId == booking.ChildId && b.Type == booking.Type && b.Status == "Pending" && b.CreatedAt >= dupeSince)
+                    .OrderByDescending(b => b.Id)
+                    .ToListAsync();
+                var twin = recent.FirstOrDefault(b => (b.PreferredDate.HasValue ? b.PreferredDate.Value.Date : (DateTime?)null) == preferredDay);
+                if (twin != null)
+                    return new Response<BookingDTO>(true, "Booking request submitted successfully.", MapBookingToDTO(twin));
+
                 _db.Bookings.Add(booking);
                 await _db.SaveChangesAsync();
 
@@ -450,9 +463,11 @@ namespace VaccineAPI.Controllers
                     return new Response<BookingDTO>(false, "Booking not found.", null);
                 }
 
+                var wasPending = booking.Status == "Pending";
                 booking.Status = status;
                 booking.DoctorComment = actionDTO.DoctorComment;
                 booking.UpdatedAt = DateTime.UtcNow;
+                if (wasPending) { await VaccineAPI.Services.BookingTwins.DismissPendingTwins(_db, booking); }
                 await _db.SaveChangesAsync();
 
                 _db.Notifications.Add(new Notification

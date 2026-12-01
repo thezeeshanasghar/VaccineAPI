@@ -1616,25 +1616,29 @@ namespace VaccineAPI.Controllers
                                               && !a.IsCancelled && !a.IsCashConfirmedByDoctor
                                         orderby a.AssignedAt descending
                                         select a);
-                    // A holder with nothing given, no invoice and no payment is a dead visit (left behind by a
-                    // doctor ungive before VisitReversal existed). Nothing could ever close it from the UI, so
-                    // close it here and let this assignment through instead of blocking on it.
-                    var healed = false;
-                    foreach (var dead in await holdersQuery.Distinct().ToListAsync())
-                        healed |= VaccineAPI.Services.VisitReversal.CloseIfEmpty(_db, dead,
-                            "Cleared automatically when a new assignment was made",
-                            "Dead visit cleared: nothing given, no invoice, no payment", "AutoHeal");
-                    if (healed) await _db.SaveChangesAsync();
+                    // No auto-close here. An open holder with nothing given is usually a visit the PA
+                    // simply hasn't done yet, not a dead one; closing it silently stole the first PA's
+                    // work on a second assign (booking twins, 2026-12-01). Ungive already closes emptied
+                    // visits via VisitReversal; anything else is moved with Reassign or Cancel.
                     var holder = await holdersQuery.FirstOrDefaultAsync();
                     if (holder != null)
                     {
                         var holderPa = await _db.PersonalAssistant.FindAsync(holder.PersonalAssistantId);
                         var holderName = holderPa?.Name ?? "another PA";
+                        // Not started = nothing given on it and no invoice: the client offers Reassign
+                        // instead of sending the doctor to Payment Reconciliation.
+                        var holderStarted = holder.InvoiceSubmissionId.HasValue
+                            || await (from l in _db.PAAssignmentSchedules
+                                      join s in _db.Schedules on l.ScheduleId equals s.Id
+                                      where l.AssignmentId == holder.Id && s.IsDone
+                                      select l.Id).AnyAsync();
                         return Ok(new
                         {
                             IsSuccess = false,
                             Message = $"This vaccine group is already assigned to {holderName}. Cancel or reassign that assignment instead.",
                             BlockedByAssignment = true,
+                            BlockingStarted = holderStarted,
+                            BlockingTargetDate = holder.TargetDate.HasValue ? holder.TargetDate.Value.ToString("ddd dd MMM") : null,
                             BlockingAssignmentId = holder.Id,
                             BlockingPaId = holder.PersonalAssistantId,
                             BlockingPaName = holderName,
@@ -1843,6 +1847,7 @@ namespace VaccineAPI.Controllers
                             IsRead = false,
                             CreatedAt = DateTime.UtcNow
                         });
+                        await VaccineAPI.Services.BookingTwins.DismissPendingTwins(_db, bookingToConfirm);
                         await _db.SaveChangesAsync();
                         bookingConfirmedId = bookingToConfirm.Id;
                     }
@@ -1875,8 +1880,13 @@ namespace VaccineAPI.Controllers
 
                 // Push to the PA (the Notification row is what triggers it).
                 var createKid = await _db.Childs.FindAsync(dto.ChildId);
+                // A future-dated scheduled visit sits under Others until its day (PA_DAILY_ROUTE_SPEC §53),
+                // so name the day instead of sending the PA to an empty Today tab.
+                var whereToLook = assignment.IsScheduledVisit && assignment.TargetDate.HasValue && assignment.TargetDate.Value.Date > Pkt.Today()
+                    ? $" Visit is on {assignment.TargetDate.Value:ddd dd MMM}. It's under Others until that day."
+                    : " Open Assignments to see the visit.";
                 VaccineAPI.Services.NotifyHelper.Add(_db, "PaNewAssignment", "PA", dto.PersonalAssistantId, "New patient assigned",
-                    $"{createKid?.Name ?? "A patient"} has been assigned to you: {await DoseListFor(assignment.Id)}. Open Assignments to see the visit.", dto.ChildId, dto.ClinicId);
+                    $"{createKid?.Name ?? "A patient"} has been assigned to you: {await DoseListFor(assignment.Id)}.{whereToLook}", dto.ChildId, dto.ClinicId);
                 VaccineAPI.Services.AssignmentAudit.Add(_db, "Created", assignment,
                     dto.RequestingManagerId.HasValue ? "MANAGER" : "DOCTOR", dto.RequestingManagerId ?? dto.DoctorId,
                     $"Assigned to PA {dto.PersonalAssistantId}", null,

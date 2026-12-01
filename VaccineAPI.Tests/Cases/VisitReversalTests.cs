@@ -226,18 +226,21 @@ public class VisitReversalTests
         return JObject.FromObject(((OkObjectResult)r).Value!);
     }
 
-    // Faran Ahmed Butt: the orphan already exists (nothing given, no invoice). A new assignment must clear it, not block on it.
+    // An unstarted visit (nothing given, no invoice) is usually just a visit the PA hasn't done yet.
+    // Create must block and say it is unstarted (client offers Reassign), never delete it: AutoHeal did,
+    // and a second assign on a booking twin silently took the first PA's visit (2026-12-01).
     [Fact]
-    public void Create_clears_an_orphaned_empty_assignment_instead_of_blocking()
+    public void Create_blocks_on_an_unstarted_visit_and_keeps_it()
     {
         using var w = new StockWorld();
         var f = Seed(w);
         var res = CreateFor(w, f);
-        Assert.True((bool)res["IsSuccess"]!, res.ToString());
+        Assert.False((bool)res["IsSuccess"]!, res.ToString());
+        Assert.True((bool)res["BlockedByAssignment"]!);
+        Assert.False((bool)res["BlockingStarted"]!);
         using var db = w.NewContext();
-        Assert.False(db.PAAssignments.Any(a => a.Id == f.AsgId));
-        Assert.Single(db.VaccineRefusals.Where(r => r.AssignmentId == f.AsgId && r.Status == "Approved").ToList());
-        Assert.Equal(1, db.PAAssignmentSchedules.Count(l => l.ScheduleId == w.Schedule1Id));
+        Assert.True(db.PAAssignments.Any(a => a.Id == f.AsgId));
+        Assert.False(db.VaccineRefusals.Any(r => r.AssignmentId == f.AsgId));
     }
 
     [Fact]
@@ -249,6 +252,7 @@ public class VisitReversalTests
         var res = CreateFor(w, f);
         Assert.False((bool)res["IsSuccess"]!);
         Assert.True((bool)res["BlockedByAssignment"]!);
+        Assert.True((bool)res["BlockingStarted"]!);
         using var db = w.NewContext();
         Assert.True(db.PAAssignments.Any(a => a.Id == f.AsgId));
     }

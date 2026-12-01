@@ -104,11 +104,38 @@ namespace VaccineAPI.Controllers
                     .ToListAsync();
 
                 var dtos = _mapper.Map<List<NotificationDTO>>(notifications);
+                await AttachRefusalStatus(doctorId, dtos);
                 return new Response<IEnumerable<NotificationDTO>>(true, null, dtos);
             }
             catch (Exception ex)
             {
                 return new Response<IEnumerable<NotificationDTO>>(false, $"An error occurred: {ex.Message}", null);
+            }
+        }
+
+        // A PaRefusal notification stores no refusal id. RequestRefusal writes the refusal and the
+        // notification in the same request, so the refusal for the same doctor + child whose
+        // RequestedAt is closest to the notification's CreatedAt (within a minute) is the one.
+        private async Task AttachRefusalStatus(long doctorId, List<NotificationDTO> dtos)
+        {
+            var refusalNotifs = dtos.Where(d => d.Type == "PaRefusal" && d.ChildId.HasValue).ToList();
+            if (refusalNotifs.Count == 0) return;
+
+            var childIds = refusalNotifs.Select(d => d.ChildId!.Value).Distinct().ToList();
+            var refusals = await _db.VaccineRefusals.AsNoTracking()
+                .Where(r => r.DoctorId == doctorId && childIds.Contains(r.ChildId))
+                .ToListAsync();
+
+            foreach (var n in refusalNotifs)
+            {
+                var match = refusals
+                    .Where(r => r.ChildId == n.ChildId!.Value
+                                && Math.Abs((r.RequestedAt - n.CreatedAt).TotalSeconds) <= 60)
+                    .OrderBy(r => Math.Abs((r.RequestedAt - n.CreatedAt).TotalSeconds))
+                    .FirstOrDefault();
+                if (match == null) continue;
+                n.RefusalStatus = match.Status;
+                n.RefusalResolvedAt = match.ResolvedAt;
             }
         }
 

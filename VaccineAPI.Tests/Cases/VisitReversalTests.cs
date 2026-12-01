@@ -194,6 +194,9 @@ public class VisitReversalTests
         var s = chk.Schedules.Single(x => x.Id == w.Schedule1Id);
         Assert.False(s.IsDone); Assert.False(s.IsPaymentCollected); Assert.Null(s.Amount);
         Assert.Equal("Approved", chk.VaccineRefusals.Single(r => r.AssignmentId == f.AsgId).Status);
+        // The approval is in the history even though the assignment row is gone.
+        var asgKey = "\"assignmentId\":" + f.AsgId + ",";
+        Assert.Single(chk.PaActivityLogs.Where(l => l.ActionCode == "AsgRefusalApproved").ToList().Where(l => l.Notes!.Contains(asgKey)));
     }
 
     [Fact]

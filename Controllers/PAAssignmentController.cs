@@ -452,6 +452,10 @@ namespace VaccineAPI.Controllers
                     {
                         r.Status = "Approved";
                         r.ResolvedAt = DateTime.UtcNow;
+                        // Logged here, while the assignment still exists: ApproveRefusal re-read the
+                        // assignment after this method had deleted it, so the entry was never written.
+                        VaccineAPI.Services.AssignmentAudit.Add(_db, "RefusalApproved", assignment, "DOCTOR", doctorId,
+                            "Approved the PA's refusal-at-home report", r.Reason);
                     }
                 }
 
@@ -896,10 +900,7 @@ namespace VaccineAPI.Controllers
                 allowRecordReverse: true); // a doctor-approved refusal is itself the reversal decision
             if (await _db.VaccineRefusals.AnyAsync(r => r.Id == request.Id && r.Status == "Approved"))
             {
-                var apRefAsg = await _db.PAAssignments.FindAsync(id);
-                if (apRefAsg != null)
-                    VaccineAPI.Services.AssignmentAudit.Add(_db, "RefusalApproved", apRefAsg, "DOCTOR", doctorId,
-                        "Approved the PA's refusal-at-home report", request.Reason);
+                // The RefusalApproved audit row is written inside DeleteAssignment's transaction.
                 var apRefKid = await _db.Childs.FindAsync(request.ChildId);
                 VaccineAPI.Services.NotifyHelper.Add(_db, "PaRefusalApproved", "PA", request.PaId, "Refusal approved",
                     $"Your \"refused at home\" report for {apRefKid?.Name ?? "the patient"} was approved.", request.ChildId, null);

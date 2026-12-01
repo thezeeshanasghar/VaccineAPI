@@ -21,6 +21,10 @@ namespace VaccineAPI.ModelDTO
         public bool IsRead { get; set; }
         public DateTime CreatedAt { get; set; }
         public DateTime? ReadAt { get; set; }
+        // PaRefusal rows only: the live state of the refusal this notification announced
+        // ("Pending" | "Approved" | "Rejected"), null when no matching refusal is found.
+        public string? RefusalStatus { get; set; }
+        public DateTime? RefusalResolvedAt { get; set; }
     }
 
 }

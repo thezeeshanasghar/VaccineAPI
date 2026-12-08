@@ -56,6 +56,8 @@ namespace VaccineAPI.ModelDTO
         public long? AddedByAgentId { get; set; }
         [JsonIgnore]
         public ClinicDTO Clinic { get; set; } = null!;
+        // Filled by the schedule endpoint only, for the parent app's "WhatsApp the clinic" buttons.
+        public string? ClinicPhone { get; set; }
 
         public long UserId { get; set; }
         public UserDTO User { get; set; } = null!;

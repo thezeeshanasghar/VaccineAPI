@@ -372,7 +372,7 @@ namespace VaccineAPI.Controllers
            var schedulesDTO = _mapper.Map<List<ScheduleDTO>>(child.Schedules.OrderBy(x => x.Date).ToList());
            foreach (var s in schedulesDTO)
            {
-               if (s.Child != null) { s.Child.IsHomeBookingDoctor = isHomeBookingDoctor; }
+               if (s.Child != null) { s.Child.IsHomeBookingDoctor = isHomeBookingDoctor; s.Child.ClinicPhone = child.Clinic?.PhoneNumber; }
            }
            return new Response<IEnumerable<ScheduleDTO>>(true, null, schedulesDTO);
            }

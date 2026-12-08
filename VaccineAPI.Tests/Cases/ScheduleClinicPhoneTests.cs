@@ -11,8 +11,10 @@ namespace VaccineAPI.Tests.Cases;
 // not mapped onto a child.
 public class ScheduleClinicPhoneTests
 {
-    [Fact]
-    public async Task ChildSchedule_CarriesTheClinicPhone()
+    [Theory]
+    [InlineData(1, "03001234567")]   // Doctor 1
+    [InlineData(2, null)]            // any other doctor: no contact button
+    public async Task ChildSchedule_CarriesTheClinicPhoneForDoctor1Only(long doctorId, string? expected)
     {
         using var t = new TestDb();
         long childId;
@@ -21,7 +23,7 @@ public class ScheduleClinicPhoneTests
             var du = new User { MobileNumber = "3001110001", Password = "x", UserType = "DOCTOR", CountryCode = "92" };
             var pu = new User { MobileNumber = "3337770199", Password = "x", UserType = "PARENT", CountryCode = "92" };
             db.Users.AddRange(du, pu); db.SaveChanges();
-            var doctor = new Doctor { FirstName = "A", UserId = du.Id };
+            var doctor = new Doctor { Id = doctorId, FirstName = "A", UserId = du.Id };
             db.Doctors.Add(doctor); db.SaveChanges();
             var clinic = new Clinic { Name = "A-Gulberg", DoctorId = doctor.Id, PhoneNumber = "03001234567" };
             db.Clinics.Add(clinic); db.SaveChanges();
@@ -41,6 +43,6 @@ public class ScheduleClinicPhoneTests
         var r = await new ChildController(read, mapper, null!, new ConfigurationBuilder().Build()).GetChildSchedule((int)childId);
 
         Assert.True(r.IsSuccess, r.Message);
-        Assert.Equal("03001234567", Assert.Single(r.ResponseData!).Child.ClinicPhone);
+        Assert.Equal(expected, Assert.Single(r.ResponseData!).Child.ClinicPhone);
     }
 }

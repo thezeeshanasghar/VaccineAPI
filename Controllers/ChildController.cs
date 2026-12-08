@@ -2633,6 +2633,12 @@ namespace VaccineAPI.Controllers
             if ((childDTO.Type == "regular") && childDTO.ClinicId <= 0)
                 return new Response<ChildDTO>(false, "This agent has no assigned clinic — ask the doctor to set one before registering Regular or EPI Plus patients.", null);
 
+            // This route is public. Post() attaches the child to an existing parent account, echoes that
+            // account's password back and emails a sign-in link to the address in the request, so a
+            // number that already has an account must be added by clinic staff instead.
+            if (_db.Users.Any(x => x.MobileNumber == childDTO.MobileNumber && x.UserType == "PARENT"))
+                return new Response<ChildDTO>(false, "This number already has an account. Please ask the clinic to add the child.", null);
+
             childDTO.AddedByAgentId = agent.Id;
             childDTO.AgentId = agent.Id;
 

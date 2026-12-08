@@ -404,18 +404,23 @@ namespace VaccineAPI.Controllers
         //     }
         //     return new Response<bool>(true, "Record matches", true);
         // }
+        // Public (used before sign-in). The password goes ONLY to an email already on the child's record:
+        // an email typed by the caller is never saved or used, or anyone knowing the child's name,
+        // father's name and DOB could have the parent's password sent to themselves.
         [HttpPost("verify")]
         public ActionResult<Response<bool>> VerifyChild(ChildDTO childDTO)
         {
             var child = _db.Childs
                 .Where(x => x.Name == childDTO.Name &&
                             x.FatherName == childDTO.FatherName &&
-                            x.DOB.Date == childDTO.DOB.Date)
+                            x.DOB.Date == childDTO.DOB.Date &&
+                            x.Email != null && x.Email != "")
                 .FirstOrDefault();
 
+            // Same answer for "no such child" and "no email on file", so it does not confirm who is a patient.
             if (child == null)
             {
-                return new Response<bool>(false, "No matching record found", false);
+                return new Response<bool>(false, "We could not send your password. Please contact your clinic.", false);
             }
 
             // Retrieve user data based on child's UserId
@@ -427,14 +432,6 @@ namespace VaccineAPI.Controllers
             if (user == null)
             {
                 return new Response<bool>(false, "No matching user record found", false);
-            }
-
-            // Update child's email if it's empty
-            if (string.IsNullOrEmpty(child.Email))
-            {
-                child.Email = childDTO.Email;
-                _db.Childs.Update(child);
-                _db.SaveChanges();
             }
 
             // Prepare email body
@@ -453,7 +450,7 @@ namespace VaccineAPI.Controllers
             catch (Exception ex)
             {
                 Console.WriteLine("Error sending email: " + ex.Message);
-                return new Response<bool>(false, $"Record matches but error sending email: {ex.Message}", false);
+                return new Response<bool>(false, "We could not send the email. Please contact your clinic.", false);
             }
         }
 

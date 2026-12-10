@@ -104,6 +104,9 @@ namespace VaccineAPI.ModelDTO
         public bool IgnoreMinGapAtGiveTime { get; set; } = false;
         public bool IgnoreMaxAgeAtGiveTime { get; set; } = false;
         public DateTime? AlertSentAt { get; set; }
+        public DateTime? EmailSentAt { get; set; }
+        public DateTime? SmsSentAt { get; set; }
+        public DateTime? CallAt { get; set; }
 
         // Caller identity, verified the same way as PAAssignmentController.VerifyCaller —
         // required on money-moving endpoints (record-payment-mode, mark-payment-collected)

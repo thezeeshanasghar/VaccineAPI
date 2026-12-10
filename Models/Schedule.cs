@@ -89,6 +89,11 @@ namespace VaccineAPI.Models
         // logout/login (unlike the old frontend-only isMessageSent flag). Overwritten on every
         // resend — last-sent timestamp, not a send log/audit history.
         public DateTime? AlertSentAt { get; set; }
+        // Per-channel "sent" stamps for the alert pages (AlertSentAt above = WhatsApp).
+        // Email is stamped by the email endpoints when they send; SMS/Call when the button is pressed.
+        public DateTime? EmailSentAt { get; set; }
+        public DateTime? SmsSentAt { get; set; }
+        public DateTime? CallAt { get; set; }
         // public virtual DateTime FromDate { get; set; }
         // public virtual DateTime ToDate { get; set; }
     }

@@ -49,6 +49,10 @@ namespace VaccineAPI.Models
         // frontend only treats the tick as "sent" if this timestamp falls within the current
         // year, so it naturally resets each birthday instead of needing a scheduled reset job.
         public DateTime? LastBirthdayAlertSentAt { get; set; }
+        // Per-channel birthday stamps (LastBirthdayAlertSentAt = WhatsApp).
+        public DateTime? BirthdayEmailSentAt { get; set; }
+        public DateTime? BirthdaySmsSentAt { get; set; }
+        public DateTime? BirthdayCallAt { get; set; }
 
         public long UserId { get; set; }
         public long? AddedByPaId { get; set; }

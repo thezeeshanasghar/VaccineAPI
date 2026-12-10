@@ -65,6 +65,24 @@ namespace VaccineAPI.Controllers
             return $"Turning {age} is also around when <b>{nearbyDose.Dose.Name.Trim()}</b> is {whenPhrase} — no action needed today, just something to keep in mind.";
         }
 
+        // Email tick on birthday-alert.page: stamp the children a birthday email went to.
+        // Never fails the send.
+        private void StampBirthdayEmailSent(List<long> childIds)
+        {
+            if (childIds == null || childIds.Count == 0) return;
+            try
+            {
+                var now = DateTime.UtcNow;
+                foreach (var c in _db.Childs.Where(x => childIds.Contains(x.Id)).ToList())
+                    c.BirthdayEmailSentAt = now;
+                _db.SaveChanges();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("Error stamping BirthdayEmailSentAt: " + ex.Message);
+            }
+        }
+
         [HttpGet("birthdaymail/{childId}")]
         public Response<object> SendBirthdayEmailByChildId(long childId)
         {
@@ -93,6 +111,7 @@ namespace VaccineAPI.Controllers
                 try
                 {
                     UserEmail.BirthdayEmail(child, age, GetOrdinalSuffix(age), milestoneNote, _host.ContentRootPath, _db);
+                    StampBirthdayEmailSent(new List<long> { child.Id });
 
                     return new Response<object>(true,
                         "Birthday email sent successfully.",
@@ -149,6 +168,7 @@ namespace VaccineAPI.Controllers
                 }
 
                 var emailsSent = new List<object>();
+                var emailedChildIds = new List<long>();
 
                 foreach (var child in children)
                 {
@@ -158,6 +178,7 @@ namespace VaccineAPI.Controllers
                     try
                     {
                         UserEmail.BirthdayEmail(child, age, GetOrdinalSuffix(age), milestoneNote, _host.ContentRootPath, _db);
+                        emailedChildIds.Add(child.Id);
 
                         emailsSent.Add(
                             new
@@ -180,6 +201,8 @@ namespace VaccineAPI.Controllers
                 {
                     return new Response<object>(false, "No emails were sent.", null);
                 }
+
+                StampBirthdayEmailSent(emailedChildIds);
 
                 return new Response<object>(
                     true,
@@ -301,21 +324,38 @@ namespace VaccineAPI.Controllers
             return new Response<IEnumerable<ChildDTO>>(true, null, childDTOs);
         }
 
+        // Fresh per-channel birthday stamps for one child (read before a send).
+        [HttpGet("{childId}/alert-status")]
+        public Response<object> GetBirthdayAlertStatus(long childId)
+        {
+            var c = _db.Childs.AsNoTracking().Where(x => x.Id == childId)
+                .Select(x => new { x.Id, x.LastBirthdayAlertSentAt, x.BirthdayEmailSentAt, x.BirthdaySmsSentAt, x.BirthdayCallAt }).FirstOrDefault();
+            if (c == null) return new Response<object>(false, "Child not found.", null);
+            return new Response<object>(true, null, c);
+        }
+
         // Persists "birthday WhatsApp wish sent" for this year, so the tick badge on
         // birthday-alert.page.ts survives reload/logout-login. Annual, not one-time — the
         // frontend only treats the tick as current if LastBirthdayAlertSentAt falls within
         // the current year, so it naturally resets each birthday with no reset job needed.
         [HttpPost("{childId}/mark-alert-sent")]
-        public Response<object> MarkBirthdayAlertSent(long childId)
+        // channel: whatsapp (default, old clients), sms or call.
+        public Response<object> MarkBirthdayAlertSent(long childId, string channel = "whatsapp")
         {
             var child = _db.Childs.FirstOrDefault(c => c.Id == childId);
             if (child == null)
             {
                 return new Response<object>(false, "Child not found.", null);
             }
-            child.LastBirthdayAlertSentAt = DateTime.UtcNow;
+            var now = DateTime.UtcNow;
+            switch ((channel ?? "").ToLowerInvariant())
+            {
+                case "sms": child.BirthdaySmsSentAt = now; break;
+                case "call": child.BirthdayCallAt = now; break;
+                default: child.LastBirthdayAlertSentAt = now; break;
+            }
             _db.SaveChanges();
-            return new Response<object>(true, null, new { child.Id, child.LastBirthdayAlertSentAt });
+            return new Response<object>(true, null, new { child.Id, child.LastBirthdayAlertSentAt, child.BirthdaySmsSentAt, child.BirthdayCallAt, child.BirthdayEmailSentAt });
         }
 
         private static List<Child> GetBirthdayAlertData(int GapDays,long OnlineClinicId,Context db)

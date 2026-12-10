@@ -26,6 +26,10 @@ namespace VaccineAPI.Models
 
         // Persisted "WhatsApp alert already sent" status, same pattern as Schedule.AlertSentAt.
         public DateTime? AlertSentAt { get; set; }
+        // Per-channel stamps, same as Schedule (AlertSentAt = WhatsApp).
+        public DateTime? EmailSentAt { get; set; }
+        public DateTime? SmsSentAt { get; set; }
+        public DateTime? CallAt { get; set; }
     }
 
 }

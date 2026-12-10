@@ -30,6 +30,9 @@ namespace VaccineAPI.ModelDTO
         public long DoctorId { get; set; }
         public DoctorDTO Doctor { get; set; } = null!;
         public DateTime? AlertSentAt { get; set; }
+        public DateTime? EmailSentAt { get; set; }
+        public DateTime? SmsSentAt { get; set; }
+        public DateTime? CallAt { get; set; }
     }
 
 }

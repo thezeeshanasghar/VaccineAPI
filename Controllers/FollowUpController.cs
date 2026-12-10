@@ -170,20 +170,54 @@ namespace VaccineAPI.Controllers
             }
         }
 
+        // Fresh per-channel stamps for one follow-up row (read before a send).
+        [HttpGet("{id}/alert-status")]
+        public Response<object> GetAlertStatus(long id)
+        {
+            var f = _db.FollowUps.AsNoTracking().Where(x => x.Id == id)
+                .Select(x => new { x.Id, x.AlertSentAt, x.EmailSentAt, x.SmsSentAt, x.CallAt }).FirstOrDefault();
+            if (f == null) return new Response<object>(false, "Follow-up not found.", null);
+            return new Response<object>(true, null, f);
+        }
+
         // Persists "alert sent" status so the WhatsApp tick on follow-up.page.ts survives
         // reload/logout-login instead of living only in frontend memory. Same pattern as
         // ScheduleController.MarkAlertSent.
         [HttpPost("{id}/mark-alert-sent")]
-        public Response<object> MarkAlertSent(long id)
+        // channel: whatsapp (default, old clients), sms or call.
+        public Response<object> MarkAlertSent(long id, string channel = "whatsapp")
         {
             var followUp = _db.FollowUps.FirstOrDefault(f => f.Id == id);
             if (followUp == null)
             {
                 return new Response<object>(false, "Follow-up not found.", null);
             }
-            followUp.AlertSentAt = DateTime.UtcNow;
+            var now = DateTime.UtcNow;
+            switch ((channel ?? "").ToLowerInvariant())
+            {
+                case "sms": followUp.SmsSentAt = now; break;
+                case "call": followUp.CallAt = now; break;
+                default: followUp.AlertSentAt = now; break;
+            }
             _db.SaveChanges();
-            return new Response<object>(true, null, new { followUp.Id, followUp.AlertSentAt });
+            return new Response<object>(true, null, new { followUp.Id, followUp.AlertSentAt, followUp.SmsSentAt, followUp.CallAt, followUp.EmailSentAt });
+        }
+
+        // Email tick on follow-up.page: stamp the follow-ups an email covered. Never fails the send.
+        private void StampFollowUpEmailSent(List<long> followUpIds)
+        {
+            if (followUpIds == null || followUpIds.Count == 0) return;
+            try
+            {
+                var now = DateTime.UtcNow;
+                foreach (var f in _db.FollowUps.Where(x => followUpIds.Contains(x.Id)).ToList())
+                    f.EmailSentAt = now;
+                _db.SaveChanges();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("Error stamping follow-up EmailSentAt: " + ex.Message);
+            }
         }
 
         [HttpGet("followupmail/{ChildId}")]
@@ -242,6 +276,7 @@ namespace VaccineAPI.Controllers
 
                 var followUpSender = EmailSenderResolver.Resolve(child.Clinic.Doctor, _db);
                 UserEmail.SendEmail(child.Email, emailBody, "Follow-up Reminder", sender: followUpSender);
+                StampFollowUpEmailSent(new List<long> { nextSchedule.Id });
 
                 return new Response<object>(true, "Email sent successfully.", new
                 {
@@ -293,6 +328,7 @@ namespace VaccineAPI.Controllers
                     Password = c.User?.Password ?? ""
                 });
 
+                var emailedFollowUpIds = new List<long>();
                 foreach (var child in childInfoDTOs)
                 {
                     if (string.IsNullOrEmpty(child.Email))
@@ -358,6 +394,7 @@ namespace VaccineAPI.Controllers
                     {
                         var followUpSender = EmailSenderResolver.Resolve(clinic.Doctor, _db);
                         UserEmail.SendEmail(child.Email, body, sender: followUpSender);
+                        emailedFollowUpIds.AddRange(dbFollowUps.Select(f => f.Id));
                     }
                     catch (Exception ex)
                     {
@@ -365,6 +402,7 @@ namespace VaccineAPI.Controllers
                     }
                 }
 
+                StampFollowUpEmailSent(emailedFollowUpIds);
                 return new Response<IEnumerable<ChildDTO>>(true, null, childInfoDTOs);
             }
             catch (Exception ex)

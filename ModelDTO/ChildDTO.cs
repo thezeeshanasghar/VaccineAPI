@@ -76,6 +76,9 @@ namespace VaccineAPI.ModelDTO
         public DateTime InvoiceDate { get; set; }
 
         public DateTime? LastBirthdayAlertSentAt { get; set; }
+        public DateTime? BirthdayEmailSentAt { get; set; }
+        public DateTime? BirthdaySmsSentAt { get; set; }
+        public DateTime? BirthdayCallAt { get; set; }
 
     }
 

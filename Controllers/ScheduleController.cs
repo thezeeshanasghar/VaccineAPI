@@ -4588,6 +4588,7 @@ namespace VaccineAPI.Controllers
             var dueToday = GetRawAlertSchedules(inputDate ?? Pkt.Today(), GapDays, OnlineClinicId, _db);
 
             var childInfoDTOs = new List<ChildDTO>();
+            var emailedScheduleIds = new List<long>();
             foreach (var group in dueToday.GroupBy(s => s.ChildId))
             {
                 var dbChild = group.First().Child;
@@ -4612,6 +4613,7 @@ namespace VaccineAPI.Controllers
                         .ToList();
                     var linkToken = LinkLoginToken.Generate(dbChild.UserId, dbChild.Id, LinkLoginSecret());
                     UserEmail.ParentAlertEmail(dueDoses, dbChild, linkToken, _host.ContentRootPath, _db);
+                    emailedScheduleIds.AddRange(group.Select(s => s.Id));
                 }
                 catch (Exception ex)
                 {
@@ -4619,6 +4621,7 @@ namespace VaccineAPI.Controllers
                 }
             }
 
+            StampScheduleEmailSent(emailedScheduleIds);
             return new Response<IEnumerable<ChildDTO>>(true, null, childInfoDTOs);
         }
 
@@ -4664,6 +4667,7 @@ namespace VaccineAPI.Controllers
                     .ToList();
                 var linkToken = LinkLoginToken.Generate(child.UserId, child.Id, LinkLoginSecret());
                 UserEmail.ParentAlertEmail(dueDoses, child, linkToken, _host.ContentRootPath, _db);
+                StampScheduleEmailSent(todaySchedules.Select(s => s.Id).ToList());
                 return new Response<object>(true, "Email sent successfully.", new
                 {
                     child.Id,
@@ -4674,6 +4678,24 @@ namespace VaccineAPI.Controllers
             {
                 Console.WriteLine("Error sending email: " + ex.Message);
                 return new Response<object>(false, "Failed to send email.", null);
+            }
+        }
+
+        // Email tick on the alert pages: stamp every schedule an alert email covered (the list row
+        // is the child's first due schedule, which is among them). A stamp failure never fails the send.
+        private void StampScheduleEmailSent(List<long> scheduleIds)
+        {
+            if (scheduleIds == null || scheduleIds.Count == 0) return;
+            try
+            {
+                var now = DateTime.UtcNow;
+                foreach (var s in _db.Schedules.Where(x => scheduleIds.Contains(x.Id)).ToList())
+                    s.EmailSentAt = now;
+                _db.SaveChanges();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("Error stamping EmailSentAt: " + ex.Message);
             }
         }
 
@@ -5068,22 +5090,42 @@ namespace VaccineAPI.Controllers
             return new Response<List<DoseDTO>>(true, message, doseDtos);
         }
 
+        // Fresh per-channel stamps for one alert row, read just before a send so the
+        // "already sent today" warning sees another user's send.
+        [RolesOnly("DOCTOR", "PA", "MANAGER", "SUPERADMIN")]
+        [HttpGet("{id}/alert-status")]
+        public Response<object> GetAlertStatus(long id)
+        {
+            var s = _db.Schedules.AsNoTracking().Where(x => x.Id == id)
+                .Select(x => new { x.Id, x.AlertSentAt, x.EmailSentAt, x.SmsSentAt, x.CallAt }).FirstOrDefault();
+            if (s == null) return new Response<object>(false, "Schedule not found.", null);
+            return new Response<object>(true, null, s);
+        }
+
         // Persists "alert sent" status so the WhatsApp tick on the alert pages survives
         // reload/logout-login instead of living only in frontend memory. Called fire-and-forget
         // right after the WhatsApp deep link is opened; overwrites AlertSentAt on every resend
         // (no send history/log — see Schedule.AlertSentAt).
         [RolesOnly("DOCTOR", "PA", "MANAGER", "SUPERADMIN")]
         [HttpPost("{id}/mark-alert-sent")]
-        public Response<object> MarkAlertSent(long id)
+        // channel: whatsapp (default, what old clients send), sms or call. Email is stamped by the
+        // email endpoints themselves.
+        public Response<object> MarkAlertSent(long id, string channel = "whatsapp")
         {
             var schedule = _db.Schedules.FirstOrDefault(s => s.Id == id);
             if (schedule == null)
             {
                 return new Response<object>(false, "Schedule not found.", null);
             }
-            schedule.AlertSentAt = DateTime.UtcNow;
+            var now = DateTime.UtcNow;
+            switch ((channel ?? "").ToLowerInvariant())
+            {
+                case "sms": schedule.SmsSentAt = now; break;
+                case "call": schedule.CallAt = now; break;
+                default: schedule.AlertSentAt = now; break;
+            }
             _db.SaveChanges();
-            return new Response<object>(true, null, new { schedule.Id, schedule.AlertSentAt });
+            return new Response<object>(true, null, new { schedule.Id, schedule.AlertSentAt, schedule.SmsSentAt, schedule.CallAt, schedule.EmailSentAt });
         }
 
         [RolesOnly("DOCTOR", "PA", "MANAGER", "SUPERADMIN")]

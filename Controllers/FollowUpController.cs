@@ -25,12 +25,22 @@ namespace VaccineAPI.Controllers
         private readonly Context _db;
         private readonly IMapper _mapper;
         private readonly IWebHostEnvironment _host;
+        private readonly IConfiguration _config;
 
-        public FollowUpController(Context context, IMapper mapper, IWebHostEnvironment host)
+        public FollowUpController(Context context, IMapper mapper, IWebHostEnvironment host, IConfiguration config)
         {
             _db = context;
             _mapper = mapper;
             _host = host;
+            _config = config;
+        }
+
+        // Secret used to sign parent magic-link tokens. Mirrors ScheduleController/UserController.
+        private string LinkLoginSecret()
+        {
+            return _config["LinkLogin:Secret"]
+                ?? Environment.GetEnvironmentVariable("LinkLoginSecret")
+                ?? "";
         }
 
         [HttpGet]
@@ -123,7 +133,9 @@ namespace VaccineAPI.Controllers
             }
 
             var grouped = followups.GroupBy(f => f.ChildId).Select(g => g.First()).ToList();
-            IEnumerable<FollowUpDTO> followUpDTO = _mapper.Map<IEnumerable<FollowUpDTO>>(grouped);
+            List<FollowUpDTO> followUpDTO = _mapper.Map<List<FollowUpDTO>>(grouped);
+            foreach (var dto in followUpDTO)
+                dto.LinkToken = LinkLoginToken.Generate(dto.Child.UserId, dto.ChildId, LinkLoginSecret());
             return new Response<IEnumerable<FollowUpDTO>>(true, null, followUpDTO);
         }
 
@@ -251,7 +263,8 @@ namespace VaccineAPI.Controllers
                 // Prepare user info
                 string mobile = child.User?.MobileNumber ?? "N/A";
                 string password = child.User?.Password ?? "N/A";
-                string siteUrl = "https://client.vaccinationcentre.com";
+                string siteUrl = LinkLoginToken.ChildPageUrl("followup", child.Id,
+                    LinkLoginToken.Generate(child.UserId, child.Id, LinkLoginSecret()));
 
                 // Create a more professional HTML email template
                 string emailBody = $@"Dear Parent/Guardian of {child.Name},
@@ -265,8 +278,8 @@ namespace VaccineAPI.Controllers
 
                 Please confirm your appointment by contacting us at {child.Clinic.PhoneNumber}.
 
-                You can view your complete vaccination record at: {siteUrl}
-                Mobile Number: {mobile}
+                You can view your child's record at: {siteUrl}
+                ID: {mobile}
                 Password: {password}
 
                 Thanks,
@@ -324,6 +337,7 @@ namespace VaccineAPI.Controllers
                     Name = c.Name,
                     Email = c.Email,
                     ClinicId = c.ClinicId,
+                    UserId = c.UserId,
                     MobileNumber = c.User?.MobileNumber ?? "",
                     Password = c.User?.Password ?? ""
                 });
@@ -358,7 +372,8 @@ namespace VaccineAPI.Controllers
 
                     string mobile = child.MobileNumber ?? "N/A";
                     string password = child.Password ?? "N/A";
-                    string siteUrl = "https://vaccinationcentre.com";
+                    string siteUrl = LinkLoginToken.ChildPageUrl("followup", child.Id,
+                        LinkLoginToken.Generate(child.UserId, child.Id, LinkLoginSecret()));
 
                     string body;
                     if (dbFollowUps.Any())
@@ -375,8 +390,8 @@ namespace VaccineAPI.Controllers
 
                                 Please confirm your appointment by contacting us at {clinic.PhoneNumber}.
 
-                                You can view your complete vaccination record at: {siteUrl}
-                                Mobile Number: {mobile}
+                                You can view your child's record at: {siteUrl}
+                                ID: {mobile}
                                 Password: {password}
 
                                 Thanks,

@@ -30,6 +30,8 @@ namespace VaccineAPI.ModelDTO
         public long DoctorId { get; set; }
         public DoctorDTO Doctor { get; set; } = null!;
         public DateTime? AlertSentAt { get; set; }
+        // Parent magic-link token for the reminder messages; set by clinic-alert only.
+        public string LinkToken { get; set; } = "";
         public DateTime? EmailSentAt { get; set; }
         public DateTime? SmsSentAt { get; set; }
         public DateTime? CallAt { get; set; }

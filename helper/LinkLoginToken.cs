@@ -31,6 +31,10 @@ namespace VaccineAPI
             return payloadB64 + "." + sig;
         }
 
+        // Parent-app page for this child that signs the parent in. page = "vaccine" or "followup".
+        public static string ChildPageUrl(string page, long childId, string token) =>
+            "https://client.vaccinationcentre.com/child/" + page + "/" + childId + "?t=" + Uri.EscapeDataString(token);
+
         // Returns true and sets userId/childId when the token is well-formed,
         // correctly signed, and not expired. Returns false otherwise.
         public static bool Validate(string token, string secret, out long userId, out long childId)

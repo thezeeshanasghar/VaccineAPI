@@ -144,6 +144,11 @@ namespace VaccineAPI
                 ? $"{child.Name}'s vaccine is {dueWord}"
                 : $"{doseCount} are {dueWord} for {child.Name}";
 
+            // ID is the mobile number without country code: the parent login matches it exactly.
+            string loginId = WebUtility.HtmlEncode(child.User?.MobileNumber ?? "");
+            string loginPassword = WebUtility.HtmlEncode(child.User?.Password ?? "");
+            string recordUrl = LinkLoginToken.ChildPageUrl("vaccine", child.Id, linkToken);
+
             string body = $@"
 <div style=""font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #DCE7E8;border-radius:14px;overflow:hidden;"">
   <div style=""padding:26px 32px;border-bottom:1px solid #DCE7E8;display:flex;align-items:center;gap:14px;"">
@@ -160,6 +165,20 @@ namespace VaccineAPI
   </div>
   <div style=""margin:0 32px 24px;"">
     {doseCardsBuilder}
+  </div>
+  <div style=""margin:0 32px 24px;"">
+    <a href=""{recordUrl}"" style=""display:block;box-sizing:border-box;text-align:center;background:#3B6FE0;color:#ffffff;font-weight:700;font-size:15px;padding:14px 20px;border-radius:9px;text-decoration:none;"">View vaccination record</a>
+    <p style=""font-size:13px;color:#5B7480;margin:14px 0 10px;"">Or sign in at <a href=""https://client.vaccinationcentre.com"" style=""color:#2E9FB5;font-weight:700;"">client.vaccinationcentre.com</a></p>
+    <table role=""presentation"" width=""100%"" cellpadding=""0"" cellspacing=""0"" style=""border:1px solid #DCE7E8;border-radius:10px;border-collapse:separate;overflow:hidden;"">
+      <tr>
+        <td style=""padding:12px 16px;font-size:13.5px;color:#5B7480;"">ID</td>
+        <td style=""padding:12px 16px;font-size:14.5px;font-weight:600;font-family:ui-monospace,Menlo,Consolas,monospace;text-align:right;"">{loginId}</td>
+      </tr>
+      <tr>
+        <td style=""padding:12px 16px;font-size:13.5px;color:#5B7480;border-top:1px solid #DCE7E8;"">Password</td>
+        <td style=""padding:12px 16px;font-size:14.5px;font-weight:600;font-family:ui-monospace,Menlo,Consolas,monospace;text-align:right;border-top:1px solid #DCE7E8;"">{loginPassword}</td>
+      </tr>
+    </table>
   </div>
   <hr style=""border:none;border-top:1px solid #DCE7E8;margin:0 32px;"">
   <div style=""padding:20px 32px 28px;font-size:12px;color:#5B7480;line-height:1.7;"">

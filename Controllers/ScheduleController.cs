@@ -2473,7 +2473,7 @@ namespace VaccineAPI.Controllers
                 .Include(x => x.Child)
                 .Where(
                     x =>
-                        x.Date == dbSchedule.Date
+                        x.Date.Date == dbSchedule.Date.Date  // by day: old rows can still carry a time
                         && x.ChildId == dbSchedule.ChildId
                         && x.IsDone == false
                 )

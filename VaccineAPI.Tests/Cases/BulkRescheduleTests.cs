@@ -120,4 +120,50 @@ public class BulkRescheduleTests
         Assert.False(r.IsSuccess);
         Assert.Equal("Schedule not found", r.Message);
     }
+
+    // Rows saved before 2026-11-25 can still carry a time (TIMESTAMP_SPEC section 11). The Schedule.Date
+    // converter strips the time from query parameters, so an exact compare never finds such a row and the
+    // doctor got "Nothing to reschedule." for a Flu dose that was clearly due.
+    private static void StoreWithTime(StockWorld w, long scheduleId)
+    {
+        using var db = w.NewContext();
+        db.Database.ExecuteSqlRaw("UPDATE schedules SET Date = {0} WHERE Id = {1}",
+            Due.ToString("yyyy-MM-dd") + " 19:00:00", scheduleId);
+    }
+
+    [Fact]
+    public void LegacyFluRowStoredWithATime_AloneOnItsDay_StillMoves()
+    {
+        using var w = new StockWorld();
+        var fx = Seed(w, false);
+        using (var db = w.NewContext())
+        {
+            db.Schedules.Single(s => s.Id == fx.HepDose2Schedule).IsDone = true;
+            db.SaveChanges();
+        }
+        StoreWithTime(w, fx.FluSchedule);
+        var target = new DateTime(2024, 3, 20);
+
+        using var db2 = w.NewContext();
+        var r = w.Schedules(db2).BulkReschedule(new ScheduleDTO { Id = fx.FluSchedule, ChildId = fx.ChildId, Date = target });
+
+        Assert.True(r.IsSuccess, r.Message);
+        Assert.Equal(target, DateOf(w, fx.FluSchedule));
+        Assert.Equal(Due, DateOf(w, fx.HepDose2Schedule));   // already given: never moved
+    }
+
+    [Fact]
+    public void LegacyFluRowStoredWithATime_MovesTogetherWithItsSameDaySibling()
+    {
+        using var w = new StockWorld();
+        var fx = Seed(w, false);
+        StoreWithTime(w, fx.FluSchedule);
+        var target = new DateTime(2024, 3, 20);
+
+        var r = Bulk(w, fx, target);
+
+        Assert.True(r.IsSuccess, r.Message);
+        Assert.Equal(target, DateOf(w, fx.HepDose2Schedule));
+        Assert.Equal(target, DateOf(w, fx.FluSchedule));
+    }
 }

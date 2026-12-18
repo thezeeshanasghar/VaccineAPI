@@ -1995,7 +1995,7 @@ namespace VaccineAPI.Controllers
                 || doseName.StartsWith("Vitamin A", StringComparison.OrdinalIgnoreCase);
         }
 
-        private void ChangeDueDatesOfInjectedSchedule(ScheduleDTO scheduleDTO, Schedule dbSchedule)
+        private void ChangeDueDatesOfInjectedSchedule(ScheduleDTO scheduleDTO, Schedule dbSchedule, string floorPath = MinAgeFloor.PathGive)
         {
             // Only meaningful for an actual give — nothing to re-anchor future doses off of
             // when there's no given date (e.g. an ungive reaching this via the unconditional
@@ -2008,6 +2008,10 @@ namespace VaccineAPI.Controllers
             var AllDoses = dbSchedule.Dose.Vaccine.Doses;
             AllDoses = AllDoses.Where(x => x.DoseOrder > dbSchedule.Dose.DoseOrder).OrderBy(x => x.DoseOrder).ToList();
             var previousdosedate = scheduleDTO.GivenDate.Value.Date;
+            var floorChild = _db.Childs.AsNoTracking()
+                .Where(c => c.Id == dbSchedule.ChildId)
+                .Select(c => new { c.DOB, c.Type })
+                .FirstOrDefault();
             foreach (var d in AllDoses)
             {
                 if (!d.MinGap.HasValue)
@@ -2042,7 +2046,16 @@ namespace VaccineAPI.Controllers
                     // dose forward ONLY if it is genuinely earlier than that floor, and only
                     // as far as the floor. An already-valid (wider) gap is left untouched.
                     var minGapFloor = calculateDate(previousdosedate, minimumGap).Date;
-                    if (TargetSchedule.Date.Date < minGapFloor)
+                    if (floorChild != null && !IsInfiniteDose(d))
+                    {
+                        // Min-age floor (SCHEDULE_MINAGE_FLOOR_SPEC.md): a row the gap rule moves lands
+                        // on max(gap date, DOB + MinAge). Rows already meeting the gap are untouched.
+                        var kept = MinAgeFloor.ForMovedDose(_db, floorPath, dbSchedule.ChildId, floorChild.Type,
+                            floorChild.DOB, d, TargetSchedule.Id, TargetSchedule.Date, minGapFloor);
+                        if (kept != TargetSchedule.Date.Date)
+                            TargetSchedule.Date = kept;
+                    }
+                    else if (TargetSchedule.Date.Date < minGapFloor)
                     {
                         TargetSchedule.Date = minGapFloor;
                     }
@@ -3286,7 +3299,7 @@ namespace VaccineAPI.Controllers
                 // the auto-skip below removes them from the pipeline entirely instead.
                 if (!IsInfiniteDose(schedule.Dose) && !scheduleIsDisease)
                 {
-                    ChangeDueDatesOfInjectedSchedule(scheduleDTO, schedule);
+                    ChangeDueDatesOfInjectedSchedule(scheduleDTO, schedule, MinAgeFloor.PathBulkGive);
                 }
 
                 // Disease row: skip every OTHER dose of the same vaccine for this child, same as
@@ -4195,7 +4208,16 @@ namespace VaccineAPI.Controllers
                                 // then move the dose forward ONLY to that floor if it is genuinely
                                 // too close — not by a blanket AddDays(daysDifference) over-shift.
                                 var minGapFloor = calculateDate(previousDate.Date, MinGap.Value).Date;
-                                if (TargetSchedule.Date.Date < minGapFloor)
+                                if (TargetSchedule.Child != null && !IsInfiniteDose(d))
+                                {
+                                    // Min-age floor (SCHEDULE_MINAGE_FLOOR_SPEC.md), same rule as the give cascade.
+                                    var kept = MinAgeFloor.ForMovedDose(db, MinAgeFloor.PathReschedule, TargetSchedule.ChildId,
+                                        TargetSchedule.Child.Type, TargetSchedule.Child.DOB, d, TargetSchedule.Id,
+                                        TargetSchedule.Date, minGapFloor);
+                                    if (kept != TargetSchedule.Date.Date)
+                                        TargetSchedule.Date = kept;
+                                }
+                                else if (TargetSchedule.Date.Date < minGapFloor)
                                     TargetSchedule.Date = minGapFloor;
                             }
                             else

@@ -2517,6 +2517,11 @@ namespace VaccineAPI.Controllers
 
                             if (ds.Dose.Name.StartsWith("HPV") && ds.Dose.DoseOrder == 3) cvd.IsSkip = true;
                             cvd.Date = calculateDate(childDTO.DOB, ds.GapInDays);
+                            // Min-age floor (SCHEDULE_MINAGE_FLOOR_SPEC.md): a template date below the
+                            // dose's minimum age is lifted to DOB + MinAge. The template is not changed.
+                            if (dbDose != null)
+                                cvd.Date = VaccineAPI.Services.MinAgeFloor.ForRegistration(_db, childDTO.Id,
+                                    childDTO.Type, childDTO.DOB, dbDose, cvd.Date);
 
                             // MinGap floor at registration: a later dose of a vaccine may not be
                             // due before (previous dose's due date + MinGap). Take the later of the

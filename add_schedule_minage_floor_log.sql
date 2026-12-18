@@ -13,7 +13,7 @@
 CREATE TABLE IF NOT EXISTS schedule_minage_floor_log (
   Id          BIGINT      NOT NULL AUTO_INCREMENT,
   Path        VARCHAR(20) NOT NULL,   -- give / bulkgive / reschedule / register
-  Kind        VARCHAR(10) NOT NULL,   -- floor = age floor changed (or would change) the date; between = left alone below min age
+  Kind        VARCHAR(10) NOT NULL,   -- floor = age floor changed (or would change) the date, between = left alone below min age
   ChildId     BIGINT      NOT NULL,
   DoseId      BIGINT      NOT NULL,
   ScheduleId  BIGINT      NOT NULL,   -- 0 at registration (row not saved yet)

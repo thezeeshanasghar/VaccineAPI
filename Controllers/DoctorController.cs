@@ -198,6 +198,7 @@ namespace VaccineAPI.Controllers
                 doctorDB.AllowAnalytics = false;
                 doctorDB.AllowAssistant = false;
                 doctorDB.AllowColdChain = false;
+                doctorDB.AllowManager = false;
                 doctorDB.AllowOwnWebsite = false;
                 doctorDB.WebsiteUrl = null;
                 doctorDB.AllowOwnEmail = false;
@@ -357,6 +358,7 @@ namespace VaccineAPI.Controllers
             dbDoctor.AllowAnalytics     = doctorDTO.AllowAnalytics;
             dbDoctor.AllowAssistant     = doctorDTO.AllowAssistant;
             dbDoctor.AllowColdChain     = doctorDTO.AllowColdChain;
+            dbDoctor.AllowManager       = doctorDTO.AllowManager;
             dbDoctor.AllowOwnWebsite    = doctorDTO.AllowOwnWebsite;
             dbDoctor.AllowOwnEmail      = doctorDTO.AllowOwnEmail;
             _db.SaveChanges();

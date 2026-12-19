@@ -44,6 +44,7 @@ namespace VaccineAPI.Models
         public bool AllowAnalytics { get; set; }
         public bool AllowAssistant { get; set; }
         public bool AllowColdChain { get; set; }
+        public bool AllowManager { get; set; }
         public bool AllowOwnWebsite { get; set; }
         public string? WebsiteUrl { get; set; }
         public bool AllowOwnEmail { get; set; }

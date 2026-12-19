@@ -2682,6 +2682,27 @@ namespace VaccineAPI.Controllers
                         return new Response<ScheduleDTO>(false, LaterDoseGivenMessage(laterGiven), null);
                 }
             }
+
+            // A bulk GIVE gives only what is still due on this date. Doses already given (a dose
+            // added to a visit after the others were given, a single give, a second person on a
+            // stale page) are not part of it: without this they were re-stamped with the new
+            // GivenDate, DoneAt, GivenByPaId, PaymentCollectorPaId, PaymentMode, OnlineService and
+            // IsPaymentApproved=false, re-validated against the new date, and (web, which sends
+            // their brand rows) had lot/expiry re-stamped or their brand swapped. Dropped here,
+            // before every check and write, together with their brand rows. Ungive is unchanged.
+            if (scheduleDTO.IsDone == true)
+            {
+                var alreadyGivenIds = dbChildSchedules.Where(x => x.IsDone).Select(x => x.Id).ToHashSet();
+                if (alreadyGivenIds.Count > 0)
+                {
+                    dbChildSchedules = dbChildSchedules.Where(x => !x.IsDone).ToList();
+                    scheduleDTO.ScheduleBrands = (scheduleDTO.ScheduleBrands ?? new List<ScheduleBrandDTO>())
+                        .Where(b => !alreadyGivenIds.Contains(b.ScheduleId)).ToList();
+                }
+                // Nothing left (double submit, or someone else gave them first): change nothing.
+                if (dbChildSchedules.Count == 0)
+                    return new Response<ScheduleDTO>(true, "These doses were already given. Nothing was changed.", null);
+            }
             var bulkUngiven = new List<(Schedule Schedule, DateTime OldGiven)>();
             var bulkChanged = new List<Schedule>();   // doses given/ungiven by THIS batch (audit)
 

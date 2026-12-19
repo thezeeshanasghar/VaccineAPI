@@ -56,9 +56,11 @@ public class RedTeamFixTests
         InventoryInvariants.AssertClean(chk, "after deleting doctor 1's sale");
     }
 
-    // RT1: bulk brand correction of a dose that has no batch keeps the pending record
+    // RT1 (changed 2026-12-19): a bulk give no longer touches a dose that is already given, so it can't
+    // be used to correct that dose's brand (it also re-stamped dates, people and payment). The given
+    // dose keeps its brand and its pending record; changing a brand is ungive, then give again.
     [Fact]
-    public void BulkBrandCorrectionOfAPendingDose_MovesThePendingRecordToTheNewBrand()
+    public void BulkGiveWithANewBrandForAGivenPendingDose_ChangesNothing()
     {
         using var w = new StockWorld();
         long b2 = w.AddBrand("BRANDY");
@@ -73,9 +75,10 @@ public class RedTeamFixTests
         using var chk = w.NewContext();
         var live = chk.UnbatchedUses.Where(u => u.ActiveScheduleKey != null).ToList();
         Assert.Single(live);
-        Assert.Equal(b2, live[0].BrandId);
+        Assert.Equal(w.BrandId, live[0].BrandId);
         Assert.Equal(UnbatchedUseStatus.Pending, live[0].Status);
-        w.Clean("after bulk brand correction");
+        Assert.Equal(w.BrandId, chk.Schedules.Single(x => x.Id == s).BrandId);
+        w.Clean("after bulk give with a new brand");
     }
 
     // RT2: turning inventory off between a give and its ungive must not strand the unit

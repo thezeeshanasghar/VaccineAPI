@@ -186,6 +186,25 @@ namespace VaccineAPI
                     Console.WriteLine($"[AUTH-LOG] role not allowed: {rk} (x{rn})");
             }
 
+            // Doctor feature flags (VacAdmin ticks): refuse a gated feature's endpoints when the
+            // caller's doctor does not have it. Blocks whenever the caller is known, in every mode.
+            if (identity != null && identity.DoctorId.HasValue)
+            {
+                string? flag = FeatureGate.RequiredFlag(identity.Role, ctx.Request.Method, path);
+                if (flag != null)
+                {
+                    var db = ctx.RequestServices.GetRequiredService<Context>();
+                    if (!FeatureGate.DoctorHasFlag(db, identity.DoctorId.Value, flag))
+                    {
+                        Console.WriteLine($"[AUTH] feature off: {flag} {identity.Role} doctor {identity.DoctorId} {ctx.Request.Method} {RouteShape(path)}");
+                        ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                        ctx.Response.ContentType = "application/json";
+                        await ctx.Response.WriteAsync("{\"IsSuccess\":false,\"Message\":\"This feature is not enabled for your account.\"}");
+                        return;
+                    }
+                }
+            }
+
             // Anonymous QR-verification lookups: throttle callers who keep asking for records that
             // do not exist (someone walking MR numbers). Signed-in staff are not counted.
             string? verifyIp = null;

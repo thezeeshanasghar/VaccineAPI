@@ -2443,12 +2443,33 @@ namespace VaccineAPI.Controllers
                 else
                 {
                     childDTO.Password = user.Password;
-                    Child existingChild = _db.Childs.FirstOrDefault(x => x.Name.Equals(childDTO.Name) && x.UserId == user.Id);
-                    if (existingChild != null)
+                    // Duplicate = same child name under the same parent number. DOB is deliberately
+                    // NOT part of the match (a mistyped DOB would let a duplicate through); it is
+                    // shown in the message so staff can confirm it's the same child.
+                    var sameNameChildren = _db.Childs
+                        .Where(x => x.Name.Equals(childDTO.Name) && x.UserId == user.Id)
+                        .Select(x => new { x.ClinicId, x.DOB })
+                        .ToList();
+                    if (sameNameChildren.Count > 0)
+                    {
+                        long newDoctorId = _db.Clinics.Where(c => c.Id == childDTO.ClinicId)
+                            .Select(c => c.DoctorId).FirstOrDefault();
+                        var myClinicIds = _db.Clinics.Where(c => c.DoctorId == newDoctorId)
+                            .Select(c => c.Id).ToList();
+                        var mine = sameNameChildren.FirstOrDefault(x => myClinicIds.Contains(x.ClinicId));
+                        if (mine != null)
+                            return new Response<ChildDTO>(
+                                false,
+                                "This child is already your patient (" + childDTO.Name + ", DOB " + mine.DOB.ToString("dd-MM-yyyy") +
+                                "). Search for them in your patient list instead of adding again.",
+                                null);
+                        var other = sameNameChildren[0];
                         return new Response<ChildDTO>(
                             false,
-                            "Children with same name & number already exists. Parent should login and start change doctor process.",
+                            "A child named " + childDTO.Name + " (DOB " + other.DOB.ToString("dd-MM-yyyy") +
+                            ") is already registered on this number with another doctor. Parent should login and start change doctor process.",
                             null);
+                    }
                     childDB.UserId = user.Id;
                     _db.Childs.Add(childDB);
                     _db.SaveChanges();

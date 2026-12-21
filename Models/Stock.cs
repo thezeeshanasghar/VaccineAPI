@@ -40,6 +40,11 @@ namespace VaccineAPI.Models
 
         public DateTime? Expiry { get; set; }
 
+        // Doctor's "Use first" pin (BATCH_USE_FIRST_SPEC). Set on every open row of one lot
+        // (BatchLot + Expiry day) at a clinic; at most one pinned lot per brand per clinic.
+        // Only breaks ties between lots with the same expiry day — never beats an earlier expiry.
+        public bool UseFirst { get; set; }
+
         // Optimistic concurrency token. MySQL has no native rowversion type, so this is a
         // plain counter the app increments on every write; EF's [ConcurrencyCheck] makes any
         // UPDATE include "WHERE RowVersion = <old value>", so a concurrent writer that read

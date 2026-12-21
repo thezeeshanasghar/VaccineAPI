@@ -76,10 +76,13 @@ namespace VaccineAPI.Controllers
                             Id = g.Max(s => s.Id),
                             g.Key.BatchLot,
                             Expiry = g.Key.Expiry.HasValue ? g.Key.Expiry.Value.ToString("yyyy-MM-dd") : null,
-                            Quantity = g.Sum(s => s.Quantity)
+                            Quantity = g.Sum(s => s.Quantity),
+                            UseFirst = g.Any(s => s.UseFirst)
                         })
                         .OrderBy(b => b.Expiry == null ? 1 : 0)
                         .ThenBy(b => b.Expiry)
+                        .ThenBy(b => b.UseFirst ? 0 : 1)
+                        .ThenBy(b => b.Quantity)
                         .ToList();
 
                     // v2: TotalCount (BrandAmount.Quantity) and the batch table below it come from

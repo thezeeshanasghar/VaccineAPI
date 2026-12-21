@@ -186,7 +186,10 @@ namespace VaccineAPI.Controllers
                 // as well as purchase batches (Bill.ClinicId). Same resolution FEFO uses.
                 .Where(s => s.BrandId == brandId && s.Quantity > 0
                     && (s.ClinicId == clinicId || (s.ClinicId == null && s.Bill != null && s.Bill.ClinicId == clinicId)))
-                .OrderBy(s => s.Expiry)
+                .ToListAsync();
+
+            // Same order the server draws in (expiry → Use first → smaller lot → older).
+            var ordered = VaccineAPI.Services.InventoryTransactionService.OrderForUse(stocks)
                 .Select(s => new
                 {
                     StockId = s.Id,     // lets write-off / claim target this exact batch
@@ -194,11 +197,50 @@ namespace VaccineAPI.Controllers
                     s.Expiry,
                     s.Quantity,
                     s.BrandId,
-                    s.StockAmount
+                    s.StockAmount,
+                    s.UseFirst
                 })
+                .ToList();
+
+            return Ok(new { IsSuccess = true, ResponseData = ordered });
+        }
+
+        // POST /api/stock/use-first — doctor pins (on=true) or un-pins one lot of a brand at a clinic.
+        // Pinning clears any other pinned lot of that brand at that clinic. No quantity change, no ledger row.
+        [HttpPost("use-first")]
+        [RolesOnly("DOCTOR")]
+        public async Task<IActionResult> SetUseFirst([FromBody] UseFirstDTO dto)
+        {
+            if (dto == null || dto.DoctorId <= 0 || dto.ClinicId <= 0 || dto.BrandId <= 0)
+                return Ok(new { IsSuccess = false, Message = "Missing doctor, clinic or brand." });
+            if (dto.PaId.HasValue && dto.PaId.Value > 0)
+                return StatusCode(403, new { IsSuccess = false, Message = "Only the doctor can set Use first." });
+            var clinic = await _db.Clinics.FindAsync(dto.ClinicId);
+            if (clinic == null || clinic.DoctorId != dto.DoctorId)
+                return StatusCode(403, new { IsSuccess = false, Message = "You do not have access to this clinic." });
+
+            var clinicId = dto.ClinicId;
+            var rows = await _db.Stocks.Include(s => s.Bill)
+                .Where(s => s.BrandId == dto.BrandId
+                    && (s.ClinicId == clinicId || (s.ClinicId == null && s.Bill != null && s.Bill.ClinicId == clinicId)))
                 .ToListAsync();
 
-            return Ok(new { IsSuccess = true, ResponseData = stocks });
+            var lot = (dto.BatchLot ?? "").Trim();
+            var day = dto.Expiry.HasValue ? dto.Expiry.Value.Date : (DateTime?)null;
+            bool IsTarget(Stock s) => (s.BatchLot ?? "").Trim() == lot
+                && (s.Expiry.HasValue ? (DateTime?)s.Expiry.Value.Date : null) == day;
+
+            if (dto.On && !rows.Any(s => IsTarget(s) && s.Quantity > 0))
+                return Ok(new { IsSuccess = false, Message = "That batch has no stock at this clinic." });
+
+            foreach (var s in rows)
+            {
+                bool want = dto.On ? IsTarget(s) : (s.UseFirst && !IsTarget(s));
+                if (s.UseFirst != want) s.UseFirst = want;   // RowVersion bumped centrally in Context
+            }
+            await _db.SaveChangesAsync();
+            Console.WriteLine($"[USE-FIRST] doctor {dto.DoctorId} clinic {clinicId} brand {dto.BrandId} lot '{lot}' {(dto.On ? "pinned" : "unpinned")}");
+            return Ok(new { IsSuccess = true });
         }
 
         // GET /api/stock/sales-report?clinicId=X&from=DATE&to=DATE

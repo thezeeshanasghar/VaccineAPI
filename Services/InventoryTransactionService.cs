@@ -213,7 +213,32 @@ namespace VaccineAPI.Services
             var usable = rows.Where(s => s.Quantity > 0);
             if (ExcludeExpiredFromFefo && asOf.HasValue)
                 usable = usable.Where(s => !s.Expiry.HasValue || s.Expiry.Value.Date >= asOf.Value.Date);
-            return usable.OrderBy(s => s.Expiry.HasValue ? 0 : 1).ThenBy(s => s.Expiry).ThenBy(s => s.Id).ToList();
+            return OrderForUse(usable);
+        }
+
+        // Lot identity for ordering: trimmed BatchLot + expiry day.
+        public static string LotKey(Stock s) =>
+            (s.BatchLot ?? "").Trim() + "|" + (s.Expiry.HasValue ? s.Expiry.Value.ToString("yyyy-MM-dd") : "");
+
+        // The one draw order (BATCH_USE_FIRST_SPEC §2): expiry day (undated last) → pinned lot →
+        // smaller lot total → older lot → within a lot, oldest row first. Rows of one lot stay together.
+        public static List<Stock> OrderForUse(IEnumerable<Stock> rows)
+        {
+            var list = rows.ToList();
+            var lots = list.GroupBy(LotKey).ToDictionary(g => g.Key, g => new
+            {
+                Total = g.Sum(s => s.Quantity),
+                Pinned = g.Any(s => s.UseFirst),
+                MinId = g.Min(s => s.Id)
+            });
+            return list
+                .OrderBy(s => s.Expiry.HasValue ? 0 : 1)
+                .ThenBy(s => s.Expiry.HasValue ? s.Expiry.Value.Date : DateTime.MaxValue)
+                .ThenBy(s => lots[LotKey(s)].Pinned ? 0 : 1)
+                .ThenBy(s => lots[LotKey(s)].Total)
+                .ThenBy(s => lots[LotKey(s)].MinId)
+                .ThenBy(s => s.Id)
+                .ToList();
         }
 
         // The usable batch matching the operator's pick: same lot and, when given, same expiry day.

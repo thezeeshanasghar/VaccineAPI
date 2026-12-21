@@ -100,6 +100,9 @@ namespace VaccineAPI.Controllers
         [HttpPost]
         public Response<IEnumerable<DoctorScheduleDTO>> Post(IEnumerable<DoctorScheduleDTO> dsDTOS)
         {
+            // [Owns] only logs a foreign DoctorId while the API is in Log mode; a signed-in caller may only add to its own template.
+            if (dsDTOS.Any(d => !CallerGuard.OwnsDoctor(d.DoctorId)))
+                return new Response<IEnumerable<DoctorScheduleDTO>>(false, "This record belongs to another practice or account.", null);
             foreach (var DoctorSchedueDTO in dsDTOS)
             {
                 DoctorSchedule doctorSchduleDB = _mapper.Map<DoctorSchedule>(DoctorSchedueDTO);
@@ -133,9 +136,15 @@ namespace VaccineAPI.Controllers
         [HttpPut]
         public Response<List<DoctorSchedule>> Put([FromBody] List<DoctorSchedule> dsDTOS)
         {
+            // Rows are named by id; the body's DoctorId says nothing about whose rows they are. Check each row's own
+            // doctor: one row of another practice refuses the whole save (nothing written). No token in Log mode passes.
+            var ids = dsDTOS.Select(d => d.Id).Distinct().ToList();
+            var rows = _db.DoctorSchedules.Where(c => ids.Contains(c.Id)).ToList();
+            if (rows.Any(r => !CallerGuard.OwnsDoctor(r.DoctorId)))
+                return new Response<List<DoctorSchedule>>(false, "This record belongs to another practice or account.", null);
             foreach (var DoctorScheduedTO in dsDTOS)
             {
-                var doctorSchduleDB = _db.DoctorSchedules.Where(c => c.Id == DoctorScheduedTO.Id).FirstOrDefault();
+                var doctorSchduleDB = rows.FirstOrDefault(c => c.Id == DoctorScheduedTO.Id);
                 if (doctorSchduleDB == null)
                 {
                     continue;
@@ -153,6 +162,8 @@ namespace VaccineAPI.Controllers
         {
             var obj = await _db.DoctorSchedules.FindAsync(id);
             if (obj == null) return NotFound();
+            if (!CallerGuard.OwnsDoctor(obj.DoctorId))
+                return new JsonResult(new { IsSuccess = false, Message = "This record belongs to another practice or account." }) { StatusCode = 403 };
             _db.DoctorSchedules.Remove(obj);
             await _db.SaveChangesAsync();
             return NoContent();

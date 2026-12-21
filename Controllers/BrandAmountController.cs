@@ -69,14 +69,25 @@ namespace VaccineAPI.Controllers
         [HttpPut]
         public async Task<Response<string>> UpdateAmounts([FromBody] List<BrandAmountDTO> dtos)
         {
-            if (dtos.Any(d => d.PaId.HasValue))
+            if (dtos.Any(d => d.PaId.HasValue) || AuthContext.Current?.Role == "PA")
             {
                 return new Response<string>(false, "You do not have permission to update brand prices.", null);
             }
 
+            // The body names rows by id only, so the class-level [Owns] filters see no clinic or doctor to check.
+            // Check every row's clinic here: one row of another practice refuses the whole save (nothing written).
+            // No token while the API is in Log mode passes, as in every other ownership check (CallerGuard.OwnsClinic).
+            var ids = dtos.Select(d => d.Id).Distinct().ToList();
+            var rows = await _db.BrandAmounts.Where(ba => ids.Contains(ba.Id)).ToListAsync();
+            foreach (var clinicId in rows.Select(r => r.ClinicId).Distinct())
+            {
+                if (!CallerGuard.OwnsClinic(_db, clinicId))
+                    return new Response<string>(false, "This record belongs to another practice or account.", null);
+            }
+
             foreach (var dto in dtos)
             {
-                var ba = await _db.BrandAmounts.FindAsync(dto.Id);
+                var ba = rows.FirstOrDefault(r => r.Id == dto.Id);
                 if (ba != null)
                 {
                     ba.SalePrice = dto.SalePrice;

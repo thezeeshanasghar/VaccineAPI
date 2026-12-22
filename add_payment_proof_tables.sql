@@ -30,7 +30,7 @@ SELECT (SELECT COUNT(*) FROM invoicesubmissions)                     AS invoices
 
 -- One row per uploaded picture: who, for which payment, fingerprint. Never holds the bytes.
 CREATE TABLE IF NOT EXISTS `paymentproof` (
-  `Id`               CHAR(36)     NOT NULL,              -- random GUID, never sequential (audit: guessable ids)
+  `Id`               VARCHAR(36)  NOT NULL,              -- random GUID, never sequential (audit: guessable ids)
   `DoctorId`         BIGINT       NOT NULL,
   `PaId`             BIGINT       NOT NULL,              -- uploader = collecting PA (from the login token)
   `ChildId`          BIGINT       NULL,                  -- NULL for a direct sale with no patient
@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS `paymentproof` (
 -- The picture bytes, alone in their own table: deleting the row frees the space, and no
 -- query on paymentproof can load a picture by accident. Left out of the daily backup.
 CREATE TABLE IF NOT EXISTS `paymentproofimage` (
-  `ProofId` CHAR(36)   NOT NULL,
+  `ProofId` VARCHAR(36) NOT NULL,
   `Bytes`   MEDIUMBLOB NOT NULL,                         -- at most 300 KB (checked by the API)
   PRIMARY KEY (`ProofId`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS `paymentproofimage` (
 -- Each row sets exactly one of ScheduleId / DirectSaleId.
 CREATE TABLE IF NOT EXISTS `paymentprooflink` (
   `Id`           BIGINT   NOT NULL AUTO_INCREMENT,
-  `ProofId`      CHAR(36) NOT NULL,
+  `ProofId`      VARCHAR(36) NOT NULL,
   `ScheduleId`   BIGINT   NULL,
   `DirectSaleId` BIGINT   NULL,
   PRIMARY KEY (`Id`),

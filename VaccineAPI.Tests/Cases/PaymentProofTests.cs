@@ -326,5 +326,23 @@ namespace VaccineAPI.Tests.Cases
             using (var db = w.NewContext()) Assert.Null(PaymentProofService.StartDay(db, w.DoctorId));
             Assert.False(Read(Upload(w, Pa(w, f), Jpeg(), w.Schedule1Id.ToString())).ok);
         }
+
+        // PA photo list: a visit's amount is the invoice total (visit fee included), counted once per
+        // invoice; a dose with no invoice adds its own price.
+        [Fact]
+        public void VisitAmount_UsesInvoiceTotal_IncludingVisitFee()
+        {
+            var totals = new System.Collections.Generic.Dictionary<long, decimal> { [10] = 2804m };
+            var doses = new[]
+            {
+                new Schedule { Id = 1, InvoiceSubmissionId = 10, Amount = 1304m },
+                new Schedule { Id = 2, InvoiceSubmissionId = 10, Amount = 0m },
+                new Schedule { Id = 3, InvoiceSubmissionId = null, Amount = 500m },
+            };
+            Assert.Equal(3304m, PaymentProofService.VisitAmount(doses, totals));
+            Assert.Equal(1800m, PaymentProofService.VisitAmount(
+                new[] { new Schedule { Id = 4, InvoiceSubmissionId = 11, Amount = 0m } },
+                new System.Collections.Generic.Dictionary<long, decimal> { [11] = 1800m }));
+        }
     }
 }

@@ -181,6 +181,10 @@ namespace VaccineAPI.Services
             var invIds = doses.Where(s => s.InvoiceSubmissionId.HasValue).Select(s => s.InvoiceSubmissionId!.Value).Distinct().ToList();
             var confirmed = db.InvoiceSubmissions.AsNoTracking().Where(i => invIds.Contains(i.Id) && i.IsConfirmedByDoctor)
                               .Select(i => i.Id).ToList().ToHashSet();
+            // Invoice total (visit fee included), the same figure the doctor's reconciliation page and the
+            // daily Online match use. Doses with no invoice fall back to their own price.
+            var invTotals = db.InvoiceSubmissions.AsNoTracking().Where(i => invIds.Contains(i.Id))
+                              .Select(i => new { i.Id, i.TotalAmount }).ToList().ToDictionary(i => i.Id, i => i.TotalAmount);
             var byDose = CurrentBy(db, doses.Select(s => s.Id).ToList(), false);
             var childIds = doses.Select(s => s.ChildId).Distinct().ToList();
             var names = db.Childs.AsNoTracking().Where(c => childIds.Contains(c.Id)).ToDictionary(c => c.Id, c => c.Name);
@@ -201,7 +205,7 @@ namespace VaccineAPI.Services
                     Kind = "Visit", ChildId = g.Key.ChildId,
                     Name = names.TryGetValue(g.Key.ChildId, out var n) ? n : "",
                     Day = g.Key.Day.ToString("yyyy-MM-dd"),
-                    Amount = g.Sum(s => s.Amount ?? 0m),
+                    Amount = VisitAmount(g, invTotals),
                     ScheduleIds = g.Select(s => s.Id).ToList(),
                     HasPhoto = p != null, ProofId = p == null ? null : p.Id,
                     Doses = string.Join(", ", g.Select(s => doseNames.TryGetValue(s.DoseId, out var dn) ? dn : "").Where(x => x != "")),
@@ -230,6 +234,23 @@ namespace VaccineAPI.Services
                 });
             }
             return list.OrderBy(x => x.HasPhoto).ThenByDescending(x => x.Day).ToList();
+        }
+
+        // A visit's amount for the PA's photo list: each distinct invoice's total once, plus the price of
+        // any dose that has no invoice yet.
+        public static decimal VisitAmount(IEnumerable<Schedule> doses, IReadOnlyDictionary<long, decimal> invTotals)
+        {
+            decimal total = 0m;
+            var seen = new HashSet<long>();
+            foreach (var s in doses)
+            {
+                if (s.InvoiceSubmissionId.HasValue && invTotals.TryGetValue(s.InvoiceSubmissionId.Value, out var t))
+                {
+                    if (seen.Add(s.InvoiceSubmissionId.Value)) total += t;
+                }
+                else total += s.Amount ?? 0m;
+            }
+            return total;
         }
 
         // ---- daily Online match ------------------------------------------------------------------------

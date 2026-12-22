@@ -68,8 +68,9 @@ namespace VaccineAPI.Services
 
         public sealed class Status
         {
-            public string ProofStatus = "";      // Screenshot | NoScreenshot | Deleted
+            public string ProofStatus = "";      // Screenshot | NoScreenshot | Deleted | NewPhotoAsked
             public string? ProofId;
+            public string? NewPhotoNote;
             public string? SamePictureAs;        // "<patient>, <dd MMM>" when the same picture is on another child's payment
             public bool Mixed;                   // a visit with both Cash and Online doses
         }
@@ -109,7 +110,12 @@ namespace VaccineAPI.Services
 
         private static Status FromProof(Context db, PaymentProof? p, bool mixed) => p == null
             ? new Status { ProofStatus = "NoScreenshot", Mixed = mixed }
-            : new Status { ProofStatus = p.DeletedAt.HasValue ? "Deleted" : "Screenshot", ProofId = p.Id, SamePictureAs = SameAs(db, p), Mixed = mixed };
+            : new Status
+            {
+                ProofStatus = p.DeletedAt.HasValue ? "Deleted" : (p.NewPhotoAt.HasValue ? "NewPhotoAsked" : "Screenshot"),
+                ProofId = p.Id, NewPhotoNote = p.NewPhotoAt.HasValue ? p.NewPhotoNote : null,
+                SamePictureAs = SameAs(db, p), Mixed = mixed,
+            };
 
         // Status per invoice id and per direct-sale bill for the doctor's reconciliation page.
         public static (Dictionary<long, Status> invoices, Dictionary<string, Status> sales) StatusesForDoctor(Context db, long doctorId)
@@ -184,6 +190,7 @@ namespace VaccineAPI.Services
                 var p = g.Select(s => byDose.TryGetValue(s.Id, out var x) ? x : null).Where(x => x != null)
                          .OrderByDescending(x => x!.CreatedAt).FirstOrDefault();
                 bool isConfirmed = g.Any(s => s.InvoiceSubmissionId.HasValue && confirmed.Contains(s.InvoiceSubmissionId.Value));
+                if (p != null && p.NewPhotoAt.HasValue) p = null;   // the doctor asked for a new photo
                 bool show = p == null ? !isConfirmed : p.CreatedAt >= recent;
                 if (!show) continue;
                 list.Add(new Needed
@@ -205,6 +212,7 @@ namespace VaccineAPI.Services
                 var p = g.Select(d => bySale.TryGetValue(d.Id, out var x) ? x : null).Where(x => x != null)
                          .OrderByDescending(x => x!.CreatedAt).FirstOrDefault();
                 bool isConfirmed = g.Any(d => d.IsConfirmedByDoctor);
+                if (p != null && p.NewPhotoAt.HasValue) p = null;   // the doctor asked for a new photo
                 bool show = p == null ? !isConfirmed : p.CreatedAt >= recent;
                 if (!show || g.First().SaleBillNo == null) continue;
                 list.Add(new Needed

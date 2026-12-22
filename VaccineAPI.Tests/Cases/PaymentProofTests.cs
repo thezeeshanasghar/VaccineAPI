@@ -175,6 +175,68 @@ namespace VaccineAPI.Tests.Cases
             Assert.Equal(1, db.PaymentProofs.Count());
         }
 
+        private static IActionResult AskNew(StockWorld w, AuthIdentity? id, string proofId, string? note = null)
+        {
+            using var db = w.NewContext();
+            var c = new PaymentProofController(db) { ControllerContext = new ControllerContext { HttpContext = AsCaller(id) } };
+            return c.NewPhoto(proofId, new PaymentProofController.NewPhotoDTO { Note = note });
+        }
+
+        [Fact]
+        public void Doctor_rejects_a_screenshot_the_PA_must_send_a_different_one()
+        {
+            using var w = new StockWorld();
+            var f = Seed(w, Start);
+            Assert.True(Read(Upload(w, Pa(w, f), Jpeg(1), w.Schedule1Id.ToString())).ok);
+            string proofId;
+            using (var db = w.NewContext()) proofId = db.PaymentProofs.Single().Id;
+
+            // only the owning doctor; a PA gets 403, no token 401
+            Assert.Equal(403, ((ObjectResult)AskNew(w, Pa(w, f), proofId)).StatusCode);
+            Assert.Equal(401, ((ObjectResult)AskNew(w, null, proofId)).StatusCode);
+            var other = new AuthIdentity { UserId = 777, Role = "DOCTOR", DoctorId = w.DoctorId + 1000 };
+            Assert.Equal(403, ((ObjectResult)AskNew(w, other, proofId)).StatusCode);
+
+            var r = Read(AskNew(w, Doc(w, f), proofId, "Amount does not show"));
+            Assert.True(r.ok, r.msg);
+            Assert.False(Read(AskNew(w, Doc(w, f), proofId)).ok);   // already asked
+
+            using (var db = w.NewContext())
+            {
+                var st = PaymentProofService.StatusesForDoctor(db, w.DoctorId).invoices[f.InvoiceId];
+                Assert.Equal("NewPhotoAsked", st.ProofStatus);
+                Assert.Equal("Amount does not show", st.NewPhotoNote);
+                Assert.False(PaymentProofService.ForPa(db, w.DoctorId, f.PaId).Single().HasPhoto);
+                Assert.False(db.InvoiceSubmissions.Single(i => i.Id == f.InvoiceId).IsConfirmedByDoctor);   // payment unchanged
+            }
+
+            // the same picture again is refused; a different one replaces it
+            Assert.False(Read(Upload(w, Pa(w, f), Jpeg(1), w.Schedule1Id.ToString())).ok);
+            Assert.True(Read(Upload(w, Pa(w, f), Jpeg(2), w.Schedule1Id.ToString())).ok);
+            using (var db = w.NewContext())
+            {
+                Assert.Equal("Screenshot", PaymentProofService.StatusesForDoctor(db, w.DoctorId).invoices[f.InvoiceId].ProofStatus);
+                Assert.True(PaymentProofService.ForPa(db, w.DoctorId, f.PaId).Single().HasPhoto);
+            }
+        }
+
+        [Fact]
+        public void No_new_photo_request_after_the_doctor_confirmed()
+        {
+            using var w = new StockWorld();
+            var f = Seed(w, Start);
+            Assert.True(Read(Upload(w, Pa(w, f), Jpeg(1), w.Schedule1Id.ToString())).ok);
+            string proofId;
+            using (var db = w.NewContext())
+            {
+                proofId = db.PaymentProofs.Single().Id;
+                db.InvoiceSubmissions.Single(i => i.Id == f.InvoiceId).IsConfirmedByDoctor = true; db.SaveChanges();
+            }
+            var r = Read(AskNew(w, Doc(w, f), proofId));
+            Assert.False(r.ok);
+            Assert.Contains("already confirmed", r.msg);
+        }
+
         [Fact]
         public void Only_the_owning_doctor_and_the_uploader_see_the_picture_managers_never()
         {

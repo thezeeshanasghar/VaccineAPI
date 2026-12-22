@@ -94,6 +94,8 @@ namespace VaccineAPI.Controllers
             var current = _db.PaymentProofs.Where(p => existingLinks.Contains(p.Id) && p.UnlinkedAt == null).OrderByDescending(p => p.CreatedAt).FirstOrDefault();
             if (current != null)
             {
+                if (current.NewPhotoAt.HasValue && current.Sha256 == sha)
+                    return Fail("The doctor asked for a new photo. Please send a different picture.");
                 if (current.Sha256 == sha && current.PaId == paId)
                     return Ok(new { IsSuccess = true, Message = "Screenshot already added.", ResponseData = new { ProofId = current.Id, SamePictureAs = (string?)null } });
                 if (!current.NewPhotoAt.HasValue && !current.DeletedAt.HasValue)
@@ -150,6 +152,41 @@ namespace VaccineAPI.Controllers
             return File(img.Bytes, p.Mime);
         }
 
+        public class NewPhotoDTO { public string? Note { get; set; } }
+
+        // PATCH /api/PaymentProof/{id}/new-photo  {Note}: the owning doctor rejects the screenshot and asks
+        // the PA for a new one. The payment itself is unchanged. Spec section 5.1.
+        [HttpPatch("{proofId}/new-photo")]
+        public IActionResult NewPhoto(string proofId, [FromBody] NewPhotoDTO? dto)
+        {
+            var id = AuthContext.Current;
+            if (id == null) return NoToken();
+            if (id.Role != "DOCTOR" || !id.DoctorId.HasValue) return Denied();
+            var p = _db.PaymentProofs.FirstOrDefault(x => x.Id == proofId);
+            if (p == null) return NotFound(new { IsSuccess = false, Message = "Picture not found." });
+            if (p.DoctorId != id.DoctorId.Value) return Denied();
+            if (p.DeletedAt.HasValue) return Fail("This picture was already deleted after 7 days.");
+            if (p.NewPhotoAt.HasValue) return Fail("A new photo was already asked for.");
+
+            var links = _db.PaymentProofLinks.AsNoTracking().Where(l => l.ProofId == p.Id).ToList();
+            var doseIds = links.Where(l => l.ScheduleId.HasValue).Select(l => l.ScheduleId!.Value).ToList();
+            var saleIds = links.Where(l => l.DirectSaleId.HasValue).Select(l => l.DirectSaleId!.Value).ToList();
+            var doses = _db.Schedules.AsNoTracking().Where(s => doseIds.Contains(s.Id)).ToList();
+            bool confirmed = PaymentProofService.AnyDoseConfirmed(_db, doses)
+                || _db.DirectSales.Any(d => saleIds.Contains(d.Id) && d.IsConfirmedByDoctor);
+            if (confirmed) return Fail("This payment is already confirmed.");
+
+            string note = (dto?.Note ?? "").Trim();
+            if (note.Length > 255) note = note.Substring(0, 255);
+            p.NewPhotoAt = DateTime.UtcNow;
+            p.NewPhotoByUserId = id.UserId;
+            p.NewPhotoNote = note.Length == 0 ? null : note;
+            FinancialAudit.Stamp(_db, "PaymentProofNewPhoto", doctorId: p.DoctorId, childId: p.ChildId,
+                detail: new { proofId = p.Id, paId = p.PaId, note = p.NewPhotoNote });
+            _db.SaveChanges();
+            return Ok(new { IsSuccess = true, Message = "Screenshot sent back. Payment unchanged." });
+        }
+
         // GET /api/PaymentProof/mine  : the PA's Online payments that need a photo, plus last 7 days with one.
         [HttpGet("mine")]
         public IActionResult Mine()
@@ -193,9 +230,9 @@ namespace VaccineAPI.Controllers
                 {
                     Enabled = start.HasValue,
                     StartDay = start.HasValue ? start.Value.ToString("yyyy-MM-dd") : null,
-                    Invoices = inv.Select(kv => new { InvoiceSubmissionId = kv.Key, kv.Value.ProofStatus, kv.Value.ProofId, kv.Value.SamePictureAs, kv.Value.Mixed,
+                    Invoices = inv.Select(kv => new { InvoiceSubmissionId = kv.Key, kv.Value.ProofStatus, kv.Value.ProofId, kv.Value.NewPhotoNote, kv.Value.SamePictureAs, kv.Value.Mixed,
                                                       BankAmount = bankInv.TryGetValue(kv.Key, out var b) ? b : null }),
-                    Sales = sales.Select(kv => new { SaleBillNo = kv.Key, kv.Value.ProofStatus, kv.Value.ProofId, kv.Value.SamePictureAs }),
+                    Sales = sales.Select(kv => new { SaleBillNo = kv.Key, kv.Value.ProofStatus, kv.Value.ProofId, kv.Value.NewPhotoNote, kv.Value.SamePictureAs }),
                 }
             });
         }

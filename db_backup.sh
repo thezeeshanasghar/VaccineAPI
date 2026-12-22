@@ -17,7 +17,7 @@ BACKUP_FILE=vaccineapi_backup_$(date +%F).sql.gz
 S3_BUCKET_NAME=vaccine-api-daily-backup
 
 # Run mysqldump inside the container and compress the output
-docker exec $CONTAINER_NAME sh -c "mysqldump -u $MYSQL_USER -p$MYSQL_PASSWORD $MYSQL_DATABASE | gzip > /tmp/$BACKUP_FILE"
+docker exec $CONTAINER_NAME sh -c "mysqldump --single-transaction --ignore-table=$MYSQL_DATABASE.paymentproofimage -u $MYSQL_USER -p$MYSQL_PASSWORD $MYSQL_DATABASE | gzip > /tmp/$BACKUP_FILE"
 
 # Copy the compressed backup to the home directory of ec2-user
 docker cp $CONTAINER_NAME:/tmp/$BACKUP_FILE $BACKUP_PATH/$BACKUP_FILE

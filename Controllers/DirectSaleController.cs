@@ -186,6 +186,9 @@ namespace VaccineAPI.Controllers
             if (!allowed.Contains(dto.PaymentMode))
                 return Ok(new { IsSuccess = false, Message = "Invalid payment mode." });
 
+            if (rows.Any(r => r.IsConfirmedByDoctor) && rows.Any(r => r.PaymentMode != dto.PaymentMode))
+                return Ok(new { IsSuccess = false, Message = "The doctor already confirmed this payment, so its mode cannot change." });
+
             foreach (var row in rows)
             {
                 row.PaymentMode = dto.PaymentMode;
@@ -226,7 +229,8 @@ namespace VaccineAPI.Controllers
             string saleBillNo,
             [FromQuery] long doctorId,
             [FromQuery] long? callerUserId = null,
-            [FromQuery] string? securityStamp = null)
+            [FromQuery] string? securityStamp = null,
+            [FromQuery] decimal? bankAmount = null)
         {
             var doctor = _db.Doctors.Find(doctorId);
             if (doctor == null || !CallerGuard.VerifyCaller(_db, callerUserId, securityStamp) || callerUserId!.Value != doctor.UserId)
@@ -243,6 +247,14 @@ namespace VaccineAPI.Controllers
             {
                 row.IsConfirmedByDoctor = true;
                 row.ConfirmedAt = now;
+            }
+            // Online payments: the bill's "Amount you see in the bank app" (spec D8), kept on its first row.
+            if (bankAmount.HasValue && bankAmount.Value >= 0)
+            {
+                var first = rows.OrderBy(r => r.Id).First();
+                first.BankAmount = Math.Round(bankAmount.Value, 2);
+                first.BankAmountByUserId = callerUserId;
+                first.BankAmountAt = now;
             }
 
             _db.SaveChanges();

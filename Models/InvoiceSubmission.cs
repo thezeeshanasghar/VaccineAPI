@@ -33,5 +33,9 @@ namespace VaccineAPI.Models
         public DateTime? HandoverDoneAt { get; set; }
         // "Doctor" when submitted by doctor alone, "Doctor/(PA Name)" when assigned to PA
         public string? SubmittedByLabel { get; set; }
+        // Online payments: "Amount you see in the bank app", saved when the doctor confirms (add_payment_proof_tables.sql)
+        public decimal? BankAmount { get; set; }
+        public long? BankAmountByUserId { get; set; }
+        public DateTime? BankAmountAt { get; set; }
     }
 }

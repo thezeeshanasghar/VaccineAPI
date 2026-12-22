@@ -185,6 +185,11 @@ namespace VaccineAPI.Models
         public DbSet<ColdChainApprovalLog> ColdChainApprovalLogs { get; set; }
         public DbSet<AppEmailSetting> AppEmailSettings { get; set; }
         public DbSet<SalesReportLog> SalesReportLogs { get; set; }
+        public DbSet<PaymentProof> PaymentProofs { get; set; }
+        public DbSet<PaymentProofImage> PaymentProofImages { get; set; }
+        public DbSet<PaymentProofLink> PaymentProofLinks { get; set; }
+        public DbSet<OnlineMatch> OnlineMatches { get; set; }
+        public DbSet<PaymentProofStart> PaymentProofStarts { get; set; }
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);

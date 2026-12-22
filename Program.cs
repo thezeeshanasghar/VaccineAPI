@@ -14,6 +14,7 @@ builder.Services.AddSwaggerGen();
 builder.Services.AddAutoMapper(AppDomain.CurrentDomain.GetAssemblies());
 builder.Services.AddScoped<VaccineAPI.Services.InventoryTransactionService>();
 builder.Services.AddHostedService<VaccineAPI.Services.PushReminderService>();
+builder.Services.AddHostedService<VaccineAPI.Services.PaymentProofCleanupService>();
 
 // Inventory safety switches (appsettings "Inventory": {...}).
 //  StrictInvariants        : true = a batch whose quantity disagrees with its ledger rows aborts the

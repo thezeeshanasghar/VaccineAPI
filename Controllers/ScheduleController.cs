@@ -5882,6 +5882,9 @@ namespace VaccineAPI.Controllers
             if (dto.PaymentMode != null && !allowed.Contains(dto.PaymentMode))
                 return Ok(new Response<ScheduleDTO>(false, "Invalid payment mode.", null));
 
+            if (ModeLockedAfterConfirm(schedule, dto.PaymentMode))
+                return Ok(new Response<ScheduleDTO>(false, "The doctor already confirmed this payment, so its mode cannot change.", null));
+
             var growthErr = ApplyGrowthGate(schedule, dto);
             if (growthErr != null) return Ok(new Response<ScheduleDTO>(false, growthErr, null));
 
@@ -5909,6 +5912,9 @@ namespace VaccineAPI.Controllers
             var allowed = new[] { "Cash", "Online" };
             if (dto.PaymentMode != null && !allowed.Contains(dto.PaymentMode))
                 return Ok(new Response<ScheduleDTO>(false, "Invalid payment mode.", null));
+
+            if (ModeLockedAfterConfirm(schedule, dto.PaymentMode))
+                return Ok(new Response<ScheduleDTO>(false, "The doctor already confirmed this payment, so its mode cannot change.", null));
 
             var growthErr = ApplyGrowthGate(schedule, dto);
             if (growthErr != null) return Ok(new Response<ScheduleDTO>(false, growthErr, null));
@@ -5976,6 +5982,14 @@ namespace VaccineAPI.Controllers
             AssignmentAudit.AddForDoses(_db, "PaymentRecorded", new[] { schedule },
                 "payment recorded: " + mode + (amount > 0 ? ", " + amount.ToString("0") : ""),
                 actor.Type, actor.Id, new { mode = schedule.PaymentMode, amount });
+        }
+
+        // Online payment screenshots (spec 6.1): once the doctor confirmed the invoice, the payment mode is final.
+        private bool ModeLockedAfterConfirm(Schedule schedule, string? newMode)
+        {
+            if (string.IsNullOrEmpty(newMode) || newMode == schedule.PaymentMode) return false;
+            if (!schedule.InvoiceSubmissionId.HasValue) return false;
+            return _db.InvoiceSubmissions.Any(i => i.Id == schedule.InvoiceSubmissionId.Value && i.IsConfirmedByDoctor);
         }
 
         // Keeps InvoiceSubmission.PaymentMode in sync with the schedule's actual
@@ -6080,7 +6094,7 @@ namespace VaccineAPI.Controllers
         [RolesOnly("DOCTOR", "PA", "MANAGER", "SUPERADMIN")]
         [Owns(OwnerKind.Doctor, "doctorId")]
         [HttpPatch("confirm-invoice/{id}")]
-        public IActionResult ConfirmInvoice(long id, [FromQuery] long doctorId, [FromQuery] long? callerUserId, [FromQuery] string? securityStamp)
+        public IActionResult ConfirmInvoice(long id, [FromQuery] long doctorId, [FromQuery] long? callerUserId, [FromQuery] string? securityStamp, [FromQuery] decimal? bankAmount = null)
         {
             if (!VerifyCaller(callerUserId, securityStamp))
                 return Ok(new { IsSuccess = false, Message = "Not authorised to confirm this invoice." });
@@ -6117,6 +6131,13 @@ namespace VaccineAPI.Controllers
 
             inv.IsConfirmedByDoctor = true;
             inv.ConfirmedAt = DateTime.UtcNow;
+            // Online payments: "Amount you see in the bank app" from the Confirm box (spec D8). Bulk confirm sends none.
+            if (bankAmount.HasValue && bankAmount.Value >= 0)
+            {
+                inv.BankAmount = Math.Round(bankAmount.Value, 2);
+                inv.BankAmountByUserId = AuthContext.Current != null ? AuthContext.Current.UserId : callerUserId;
+                inv.BankAmountAt = DateTime.UtcNow;
+            }
 
             var confirmOwners = AssignmentResolver.OwnersOfInvoice(_db, inv.Id).Where(a => !a.IsCashConfirmedByDoctor).ToList();
             var closedNow = CloseSettledOwnersOfInvoice(inv);

@@ -81,6 +81,11 @@ namespace VaccineAPI.Models
         // v2: 0 = Active, 1 = Reversed. Never hard-deleted; a reverse flips this.
         public byte Status { get; set; }
 
+        // Online payments: "Amount you see in the bank app", saved when the doctor confirms (add_payment_proof_tables.sql)
+        public decimal? BankAmount { get; set; }
+        public long? BankAmountByUserId { get; set; }
+        public DateTime? BankAmountAt { get; set; }
+
         [ForeignKey("BrandId")]
         public virtual Brand Brand { get; set; } = null!;
 

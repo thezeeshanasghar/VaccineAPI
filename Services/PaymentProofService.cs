@@ -164,6 +164,8 @@ namespace VaccineAPI.Services
             public bool HasPhoto;
             public string? ProofId;
             public string Doses = "";
+            public bool NewPhotoAsked;             // the doctor rejected the last picture
+            public string? NewPhotoNote;           // the doctor's note with it (optional)
         }
 
         // Online payments this PA collected from the start day: those still needing a photo (not yet
@@ -190,7 +192,8 @@ namespace VaccineAPI.Services
                 var p = g.Select(s => byDose.TryGetValue(s.Id, out var x) ? x : null).Where(x => x != null)
                          .OrderByDescending(x => x!.CreatedAt).FirstOrDefault();
                 bool isConfirmed = g.Any(s => s.InvoiceSubmissionId.HasValue && confirmed.Contains(s.InvoiceSubmissionId.Value));
-                if (p != null && p.NewPhotoAt.HasValue) p = null;   // the doctor asked for a new photo
+                var asked = p != null && p.NewPhotoAt.HasValue ? p : null;
+                if (asked != null) p = null;   // the doctor asked for a new photo
                 bool show = p == null ? !isConfirmed : p.CreatedAt >= recent;
                 if (!show) continue;
                 list.Add(new Needed
@@ -202,6 +205,7 @@ namespace VaccineAPI.Services
                     ScheduleIds = g.Select(s => s.Id).ToList(),
                     HasPhoto = p != null, ProofId = p == null ? null : p.Id,
                     Doses = string.Join(", ", g.Select(s => doseNames.TryGetValue(s.DoseId, out var dn) ? dn : "").Where(x => x != "")),
+                    NewPhotoAsked = asked != null, NewPhotoNote = asked?.NewPhotoNote,
                 });
             }
 
@@ -212,7 +216,8 @@ namespace VaccineAPI.Services
                 var p = g.Select(d => bySale.TryGetValue(d.Id, out var x) ? x : null).Where(x => x != null)
                          .OrderByDescending(x => x!.CreatedAt).FirstOrDefault();
                 bool isConfirmed = g.Any(d => d.IsConfirmedByDoctor);
-                if (p != null && p.NewPhotoAt.HasValue) p = null;   // the doctor asked for a new photo
+                var asked = p != null && p.NewPhotoAt.HasValue ? p : null;
+                if (asked != null) p = null;   // the doctor asked for a new photo
                 bool show = p == null ? !isConfirmed : p.CreatedAt >= recent;
                 if (!show || g.First().SaleBillNo == null) continue;
                 list.Add(new Needed
@@ -221,6 +226,7 @@ namespace VaccineAPI.Services
                     Day = g.First().SaleDate.ToString("yyyy-MM-dd"),
                     Amount = g.Sum(d => d.TotalSaleValue), SaleBillNo = g.First().SaleBillNo,
                     HasPhoto = p != null, ProofId = p == null ? null : p.Id,
+                    NewPhotoAsked = asked != null, NewPhotoNote = asked?.NewPhotoNote,
                 });
             }
             return list.OrderBy(x => x.HasPhoto).ThenByDescending(x => x.Day).ToList();

@@ -206,7 +206,10 @@ namespace VaccineAPI.Tests.Cases
                 var st = PaymentProofService.StatusesForDoctor(db, w.DoctorId).invoices[f.InvoiceId];
                 Assert.Equal("NewPhotoAsked", st.ProofStatus);
                 Assert.Equal("Amount does not show", st.NewPhotoNote);
-                Assert.False(PaymentProofService.ForPa(db, w.DoctorId, f.PaId).Single().HasPhoto);
+                var item = PaymentProofService.ForPa(db, w.DoctorId, f.PaId).Single();
+                Assert.False(item.HasPhoto);
+                Assert.True(item.NewPhotoAsked);
+                Assert.Equal("Amount does not show", item.NewPhotoNote);
                 Assert.False(db.InvoiceSubmissions.Single(i => i.Id == f.InvoiceId).IsConfirmedByDoctor);   // payment unchanged
             }
 

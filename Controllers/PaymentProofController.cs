@@ -205,7 +205,7 @@ namespace VaccineAPI.Controllers
                     Enabled = start.HasValue,
                     StartDay = start.HasValue ? start.Value.ToString("yyyy-MM-dd") : null,
                     NeededCount = items.Count(x => !x.HasPhoto),
-                    Items = items.Select(x => new { x.Kind, x.ChildId, x.Name, x.Day, x.Amount, x.ScheduleIds, x.SaleBillNo, x.HasPhoto, x.ProofId, x.Doses }),
+                    Items = items.Select(x => new { x.Kind, x.ChildId, x.Name, x.Day, x.Amount, x.ScheduleIds, x.SaleBillNo, x.HasPhoto, x.ProofId, x.Doses, x.NewPhotoAsked, x.NewPhotoNote }),
                 }
             });
         }

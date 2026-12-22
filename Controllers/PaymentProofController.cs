@@ -67,10 +67,12 @@ namespace VaccineAPI.Controllers
             List<long> linkSaleIds = new List<long>();
             if (doseIds.Count > 0)
             {
-                var doses = PaymentProofService.OnlineDoses(_db, doctorId, start.Value).Where(s => doseIds.Contains(s.Id)).ToList();
-                if (doses.Count != doseIds.Count)
+                // The visit's doses this PA collected Online (a dose the doctor gave has no PA collector: skipped).
+                var online = PaymentProofService.OnlineDoses(_db, doctorId, start.Value).Where(s => doseIds.Contains(s.Id)).ToList();
+                if (online.Count == 0)
                     return Fail("This payment is not an Online payment from the start day, so it takes no screenshot.");
-                if (doses.Any(s => s.PaymentCollectorPaId != paId)) return Fail("Only the PA who collected this payment can add its screenshot.");
+                var doses = online.Where(s => s.PaymentCollectorPaId == paId).ToList();
+                if (doses.Count == 0) return Fail("Only the PA who collected this payment can add its screenshot.");
                 if (doses.Select(s => s.ChildId).Distinct().Count() != 1) return Fail("One screenshot covers one patient's visit.");
                 if (PaymentProofService.AnyDoseConfirmed(_db, doses)) return Fail("The doctor already confirmed this payment.");
                 childId = doses[0].ChildId;

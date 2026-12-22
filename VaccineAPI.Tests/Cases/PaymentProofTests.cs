@@ -252,5 +252,14 @@ namespace VaccineAPI.Tests.Cases
             }
             using (var db = w.NewContext()) Assert.Equal("Online", db.Schedules.Single(s => s.Id == w.Schedule1Id).PaymentMode);
         }
+            [Fact]
+        public void A_start_day_in_the_future_keeps_everything_off()
+        {
+            using var w = new StockWorld();
+            var f = Seed(w, Start, start: false);
+            using (var db = w.NewContext()) { db.PaymentProofStarts.Add(new PaymentProofStart { DoctorId = w.DoctorId, StartDay = Pkt.Today().AddDays(1), SetAt = DateTime.UtcNow }); db.SaveChanges(); }
+            using (var db = w.NewContext()) Assert.Null(PaymentProofService.StartDay(db, w.DoctorId));
+            Assert.False(Read(Upload(w, Pa(w, f), Jpeg(), w.Schedule1Id.ToString())).ok);
+        }
     }
 }

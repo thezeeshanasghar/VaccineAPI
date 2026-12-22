@@ -17,9 +17,14 @@ namespace VaccineAPI.Services
 
         // ---- start day ---------------------------------------------------------------------------------
 
-        public static DateTime? StartDay(Context db, long doctorId) =>
-            db.PaymentProofStarts.AsNoTracking().Where(s => s.DoctorId == doctorId)
-              .Select(s => (DateTime?)s.StartDay).FirstOrDefault();
+        // The start day once it has come (PKT). A row dated in the future means "not yet": everything stays off,
+        // so the owner can add tomorrow's row today without PAs being asked for photos early.
+        public static DateTime? StartDay(Context db, long doctorId)
+        {
+            var d = db.PaymentProofStarts.AsNoTracking().Where(s => s.DoctorId == doctorId)
+                      .Select(s => (DateTime?)s.StartDay).FirstOrDefault();
+            return d.HasValue && d.Value.Date <= Pkt.Today() ? d : null;
+        }
 
         // ---- picture checks ----------------------------------------------------------------------------
 

@@ -141,20 +141,24 @@ namespace VaccineAPI.Controllers
             if (phoneErr != null) return new Response<DoctorDTO>(false, phoneErr, null);
             doctorDTO.MobileNumber = phoneNorm;
 
-            // Check if the phone number exists in either Users or Doctors table
-            var existingUserWithPhone = _db.Users.FirstOrDefault(x => x.MobileNumber == doctorDTO.MobileNumber);
-            var existingDoctorWithPhone = _db.Doctors.FirstOrDefault(d => d.PhoneNo == doctorDTO.PhoneNo);
-            var existingDoctorWithEmail = _db.Doctors.FirstOrDefault(d => d.Email == doctorDTO.Email);
+            // Duplicate check on the sign-in number: login matches mobile + country + UserType, so a second
+            // DOCTOR login on the same number must be refused. Doctors.PhoneNo is not checked: sign-up no
+            // longer sends it (it arrives as ""), so comparing it matched any doctor with a blank PhoneNo
+            // and refused every new sign-up. Patients see the clinic phone, not this number.
+            var mobileTaken = _db.Users.Any(u => u.UserType == "DOCTOR"
+                && u.CountryCode == doctorDTO.CountryCode
+                && u.MobileNumber == doctorDTO.MobileNumber);
+            var emailTaken = _db.Doctors.Any(d => d.Email == doctorDTO.Email);
 
-            if ((existingUserWithPhone != null || existingDoctorWithPhone != null) && existingDoctorWithEmail != null)
+            if (mobileTaken && emailTaken)
             {
                 return new Response<DoctorDTO>(false, "Both phone number and email are already in use. Please try different ones.", null);
             }
-            else if (existingDoctorWithPhone != null)
+            else if (mobileTaken)
             {
                 return new Response<DoctorDTO>(false, "Phone number is already in use. Please try a different phone number.", null);
             }
-            else if (existingDoctorWithEmail != null)
+            else if (emailTaken)
             {
                 return new Response<DoctorDTO>(false, "Email already exists. Please try another email.", null);
             }

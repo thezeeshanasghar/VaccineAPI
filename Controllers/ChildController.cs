@@ -1728,6 +1728,14 @@ namespace VaccineAPI.Controllers
             {
                 return TravelCertificateForClient(child);
             }
+            // A signed-in owner (doctor, PA, parent) of any other child gets the real schedule PDF, the same file as
+            // Download-PDF / ScheduleVerify: older doctor and assistant apps save this route as a .pdf. Anonymous callers
+            // (QR scans) keep the HTML summary below.
+            if (!IsTravelChild(child) && CallerOwnsChild(child.Id))
+            {
+                var pdf = CreateSchedulePdf(id);
+                return File(pdf, "application/pdf", FileNamePart(child.Name) + "_Schedule_" + Pkt.NowWall().ToString("MMMM-dd-yyyy") + ".pdf");
+            }
 
             var allSchedules = child.Schedules.OrderBy(s => s.Date).ToList();
 

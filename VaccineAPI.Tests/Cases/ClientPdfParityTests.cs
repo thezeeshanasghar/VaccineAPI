@@ -242,7 +242,7 @@ public class ClientPdfParityTests : IDisposable
     }
 
     [Fact]
-    public void LegacyDownloadSchedulePdf_GivesTravelChildrenTheCertificate_AndOthersTheOldHtmlWithTheNewMr()
+    public void LegacyDownloadSchedulePdf_GivesOwnersTheRealPdf_AndAnonymousCallersTheOldHtmlWithTheNewMr()
     {
         using (var w = TravelWorld())
         {
@@ -250,8 +250,28 @@ public class ClientPdfParityTests : IDisposable
             var f = Pdf(Ctl(db).GenerateVerifySchedule((int)w.ChildId));
             Assert.Contains("_Travel_Immunization_Given_", f.FileDownloadName);
         }
+        // Signed-in owner of a regular child: the schedule PDF (old doctor/assistant apps save this route as a .pdf)
         using (var w = TravelWorld(""))
         {
+            using var db = w.NewContext();
+            var r = Ctl(db).GenerateVerifySchedule((int)w.ChildId);
+            var name = r is FileContentResult fc ? fc.FileDownloadName : Assert.IsType<FileStreamResult>(r).FileDownloadName;
+            Assert.Equal("application/pdf", ((FileResult)r).ContentType);
+            Assert.Contains("_Schedule_", name);
+        }
+        // Same for a doctor of the clinic and a PA of that doctor
+        foreach (var role in new[] { "DOCTOR", "PA" })
+        {
+            using var w = TravelWorld("");
+            Login(new AuthIdentity { UserId = 1, Role = role, DoctorId = w.DoctorId });
+            using var db = w.NewContext();
+            Assert.IsAssignableFrom<FileResult>(Ctl(db).GenerateVerifySchedule((int)w.ChildId));
+        }
+        // Anonymous (QR scan) and a stranger: the HTML summary page, as before
+        foreach (var who in new AuthIdentity?[] { null, new AuthIdentity { UserId = 50, Role = "DOCTOR", DoctorId = 987654 } })
+        {
+            using var w = TravelWorld("");
+            Login(who);
             using var db = w.NewContext();
             var c = Assert.IsType<ContentResult>(Ctl(db).GenerateVerifySchedule((int)w.ChildId));
             Assert.Equal("text/html", c.ContentType);

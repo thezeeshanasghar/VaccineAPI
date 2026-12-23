@@ -882,6 +882,30 @@ namespace VaccineAPI.Controllers
                 if (!upGiven) ungivePendingByInvoice[up.InvoiceId] = ul.Id;
             }
 
+            // Brands given on each invoice ("Hexaxim, Rotarix"), distinct, in the order given. Sent as
+            // Vaccines: VacDoc's panel and VC Doctor's cards already read that field (it was never filled).
+            var brandsByInvoice = new Dictionary<long, string>();
+            if (invoiceIdsForLabel.Count > 0)
+            {
+                var givenBrands = _db.Schedules
+                    .Where(s => s.InvoiceSubmissionId.HasValue
+                             && invoiceIdsForLabel.Contains(s.InvoiceSubmissionId.Value)
+                             && s.IsDone
+                             && s.BrandId.HasValue)
+                    .Select(s => new { InvoiceId = s.InvoiceSubmissionId.Value, s.BrandId, s.GivenDate, s.Id })
+                    .ToList();
+                var givenBrandIds = givenBrands.Select(b => b.BrandId.Value).Distinct().ToList();
+                var givenBrandNames = _db.Brands.Where(b => givenBrandIds.Contains(b.Id))
+                    .Select(b => new { b.Id, b.Name }).ToList()
+                    .ToDictionary(b => b.Id, b => (b.Name ?? "").Trim());
+                foreach (var g in givenBrands.GroupBy(b => b.InvoiceId))
+                {
+                    brandsByInvoice[g.Key] = string.Join(", ", g.OrderBy(b => b.GivenDate).ThenBy(b => b.Id)
+                        .Select(b => givenBrandNames.TryGetValue(b.BrandId.Value, out var n) ? n : "")
+                        .Where(n => n.Length > 0).Distinct());
+                }
+            }
+
             var invoiceRows = invoices.Select(i =>
             {
                 pendingAmendmentByInvoiceId.TryGetValue(i.Id, out var pending);
@@ -932,6 +956,7 @@ namespace VaccineAPI.Controllers
                     ChildType           = childTypes.ContainsKey(i.ChildId) ? childTypes[i.ChildId] : "",
                     PatientName         = childNames.ContainsKey(i.ChildId) ? childNames[i.ChildId]
                                           : (deletedSnapshots.ContainsKey(i.ChildId) ? deletedSnapshots[i.ChildId].Name : ""),
+                    Vaccines            = brandsByInvoice.ContainsKey(i.Id) ? brandsByInvoice[i.Id] : "",
                     PatientDeleted      = !childNames.ContainsKey(i.ChildId),
                     PatientDeletedAt    = (!childNames.ContainsKey(i.ChildId) && deletedSnapshots.ContainsKey(i.ChildId))
                                           ? Pkt.Iso(deletedSnapshots[i.ChildId].At) : (string)null,
@@ -1256,7 +1281,20 @@ namespace VaccineAPI.Controllers
             if (from.HasValue)     dsQuery = dsQuery.Where(d => d.SaleDate.Date >= from.Value);
             if (to.HasValue)       dsQuery = dsQuery.Where(d => d.SaleDate.Date < to.Value);
 
-            var directSaleRows = dsQuery.ToList()
+            var dsList = dsQuery.ToList();
+            var dsBrandIds = dsList.Select(d => d.BrandId).Distinct().ToList();
+            var dsBrandNames = _db.Brands.Where(b => dsBrandIds.Contains(b.Id))
+                .Select(b => new { b.Id, b.Name }).ToList()
+                .ToDictionary(b => b.Id, b => (b.Name ?? "").Trim());
+            // "Hexaxim ×2, Rotarix": the bill's items, quantity shown when more than one.
+            string SaleBrands(IEnumerable<Models.DirectSale> items) => string.Join(", ", items
+                .OrderBy(x => x.Id)
+                .GroupBy(x => x.BrandId)
+                .Select(b => new { Name = dsBrandNames.TryGetValue(b.Key, out var n) ? n : "", Qty = b.Sum(x => x.Quantity) })
+                .Where(b => b.Name.Length > 0)
+                .Select(b => b.Qty > 1 ? $"{b.Name} ×{b.Qty}" : b.Name));
+
+            var directSaleRows = dsList
                 .GroupBy(d => d.SaleBillNo ?? $"id-{d.Id}")
                 .Select(g =>
                 {
@@ -1273,6 +1311,7 @@ namespace VaccineAPI.Controllers
                         Date                = first.SaleDate.ToString("yyyy-MM-dd"),
                         ChildType           = "",
                         PatientName         = first.ClientName ?? "",
+                        Vaccines            = SaleBrands(g),
                         Amount              = g.Sum(x => x.TotalSaleValue),
                         PaymentMode         = first.IsPaymentCollected ? (first.PaymentMode ?? "") : "",
                         IsConfirmed         = first.IsConfirmedByDoctor,

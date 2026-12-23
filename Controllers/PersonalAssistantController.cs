@@ -180,7 +180,17 @@ namespace VaccineAPI.Controllers
             if (pa == null)
                 return NotFound(new { message = "Personal Assistant not found." });
 
-            pa.Name  = dto.Name?.Trim() ?? pa.Name;
+            // The PA's name is locked: only the doctor (or super-admin) can change it. A PA once saved
+            // keyboard junk as his name, which then showed on every doctor screen (owner, 23 Dec 2026).
+            // A PA or manager may still save email and photo as long as the name is unchanged.
+            var newName = dto.Name?.Trim();
+            if (!string.IsNullOrEmpty(newName) && newName != (pa.Name ?? "").Trim())
+            {
+                var role = AuthContext.Current?.Role;
+                if (role != "DOCTOR" && role != "SUPERADMIN")
+                    return BadRequest(new { IsSuccess = false, Message = "Only your doctor can change your name." });
+                pa.Name = newName;
+            }
             pa.Email = dto.Email?.Trim() ?? pa.Email;
 
             // Only overwrite the photo when a new one was uploaded this save — the frontend

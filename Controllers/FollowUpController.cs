@@ -281,7 +281,7 @@ namespace VaccineAPI.Controllers
                 You can view your child's record at: {siteUrl}
                 ID: {mobile}
                 Password: {password}
-
+{(child.Clinic.Doctor?.Id == 1 ? "\n                Get the Vaccine.pk app: " + UserEmail.VaccinePkAppUrl + "\n" : "")}
                 Thanks,
                 {child.Clinic.Name}
 
@@ -393,7 +393,7 @@ namespace VaccineAPI.Controllers
                                 You can view your child's record at: {siteUrl}
                                 ID: {mobile}
                                 Password: {password}
-
+{(clinic.Doctor?.Id == 1 ? "\n                                Get the Vaccine.pk app: " + UserEmail.VaccinePkAppUrl + "\n" : "")}
                                 Thanks,
                                 {clinic.Name}
 

@@ -16,6 +16,9 @@ namespace VaccineAPI
 {
     public class UserEmail
     {
+        // Vaccine.pk parent app on Play. Doctor 1 patients only (ALERT_APP_LINK_SPEC.md).
+        public const string VaccinePkAppUrl = "https://play.google.com/store/apps/details?id=vaccine.pk.app&referrer=utm_source%3Dalert";
+
         #region Parent Email
 
         public static string ParentEmail(Child child, string linkToken, string contentRootPath, Context db)
@@ -148,6 +151,9 @@ namespace VaccineAPI
             string loginId = WebUtility.HtmlEncode(child.User?.MobileNumber ?? "");
             string loginPassword = WebUtility.HtmlEncode(child.User?.Password ?? "");
             string recordUrl = LinkLoginToken.ChildPageUrl("vaccine", child.Id, linkToken);
+            string appLinkBlock = isVaccinePkBranded
+                ? $@"<p style=""font-size:13px;color:#5B7480;margin:14px 0 0;"">Get the Vaccine.pk app: <a href=""{VaccinePkAppUrl}"" style=""color:#2E9FB5;font-weight:700;"">{VaccinePkAppUrl}</a></p>"
+                : "";
 
             string body = $@"
 <div style=""font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #DCE7E8;border-radius:14px;overflow:hidden;"">
@@ -179,6 +185,7 @@ namespace VaccineAPI
         <td style=""padding:12px 16px;font-size:14.5px;font-weight:600;font-family:ui-monospace,Menlo,Consolas,monospace;text-align:right;border-top:1px solid #DCE7E8;"">{loginPassword}</td>
       </tr>
     </table>
+    {appLinkBlock}
   </div>
   <hr style=""border:none;border-top:1px solid #DCE7E8;margin:0 32px;"">
   <div style=""padding:20px 32px 28px;font-size:12px;color:#5B7480;line-height:1.7;"">

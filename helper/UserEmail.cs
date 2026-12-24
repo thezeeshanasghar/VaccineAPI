@@ -27,8 +27,9 @@ namespace VaccineAPI
         {
             string honorific = child.Gender == "Girl" ? "Miss." : "Mr.";
             string openAppUrl = "https://client.vaccinationcentre.com/child?t=" + Uri.EscapeDataString(linkToken);
-            string maskedPassword = "••••";
-            // Doctor 1 = Vaccine.pk (D7): Play button first; the one-tap sign-in link stays, since the password is masked.
+            // Owner 2026-12-24: show the real password, like the alert emails.
+            string loginPassword = WebUtility.HtmlEncode(child.User?.Password ?? "");
+            // Doctor 1 = Vaccine.pk (D7): Play button first; the one-tap sign-in link stays as a second link.
             bool isVaccinePk = child.Clinic?.Doctor?.Id == 1;
             string poweredByLine = isVaccinePk
                 ? @"<div style=""font-size:11.5px;color:#5B7480;margin-top:6px;"">Powered by Vaccine.pk</div>"
@@ -57,7 +58,7 @@ namespace VaccineAPI
       </tr>
       <tr>
         <td style=""padding:12px 16px;font-size:13.5px;color:#5B7480;border-top:1px solid #DCE7E8;"">Password</td>
-        <td style=""padding:12px 16px;font-size:14.5px;font-weight:600;font-family:ui-monospace,Menlo,Consolas,monospace;text-align:right;border-top:1px solid #DCE7E8;"">{maskedPassword}</td>
+        <td style=""padding:12px 16px;font-size:14.5px;font-weight:600;font-family:ui-monospace,Menlo,Consolas,monospace;text-align:right;border-top:1px solid #DCE7E8;"">{loginPassword}</td>
       </tr>
     </table>
     <p style=""font-size:12.5px;color:#5B7480;margin:12px 0 0;"">Keep these safe. You'll use them to log in.</p>

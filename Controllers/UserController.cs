@@ -404,18 +404,36 @@ namespace VaccineAPI.Controllers
         //     }
         //     return new Response<bool>(true, "Record matches", true);
         // }
-        // Public (used before sign-in). The password goes ONLY to an email already on the child's record:
-        // an email typed by the caller is never saved or used, or anyone knowing the child's name,
-        // father's name and DOB could have the parent's password sent to themselves.
+        // Public (used before sign-in). The password goes ONLY to an email already on the child's record.
+        // The caller must also give the account's mobile number (the sign-in ID) and that same email:
+        // the typed email is only a check against the one on file, never saved and never sent to
+        // (owner, 2026-12-24). Otherwise anyone knowing the child's name, father's name and DOB
+        // could have the parent's password sent to themselves.
         [HttpPost("verify")]
         public ActionResult<Response<bool>> VerifyChild(ChildDTO childDTO)
         {
-            var child = _db.Childs
-                .Where(x => x.Name == childDTO.Name &&
-                            x.FatherName == childDTO.FatherName &&
-                            x.DOB.Date == childDTO.DOB.Date &&
-                            x.Email != null && x.Email != "")
-                .FirstOrDefault();
+            var countryCode = Digits(childDTO.CountryCode);
+            if (countryCode == "") countryCode = "92";
+            var mobile = Digits(childDTO.MobileNumber);
+            if (countryCode == "92" && mobile.StartsWith("0")) mobile = mobile.Substring(1);
+            var email = (childDTO.Email ?? "").Trim().ToLowerInvariant();
+
+            Child? child = null;
+            if (mobile != "" && email != "")
+            {
+                var userIds = _db.Users
+                    .Where(u => u.MobileNumber == mobile && u.CountryCode == countryCode && u.UserType == "PARENT")
+                    .Select(u => u.Id)
+                    .ToList();
+                child = _db.Childs
+                    .Where(x => userIds.Contains(x.UserId) &&
+                                x.Name == childDTO.Name &&
+                                x.FatherName == childDTO.FatherName &&
+                                x.DOB.Date == childDTO.DOB.Date &&
+                                x.Email != null && x.Email != "")
+                    .AsEnumerable()
+                    .FirstOrDefault(x => x.Email.Trim().ToLowerInvariant() == email);
+            }
 
             // Same answer for "no such child" and "no email on file", so it does not confirm who is a patient.
             if (child == null)
@@ -454,6 +472,8 @@ namespace VaccineAPI.Controllers
             }
         }
 
+
+        private static string Digits(string? s) => new string((s ?? "").Where(char.IsDigit).ToArray());
 
         [HttpPost("change-password")]
         public Response<UserDTO> ChangePassword(ChangePasswordRequestDTO user)

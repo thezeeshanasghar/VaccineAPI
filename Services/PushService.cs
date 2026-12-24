@@ -51,6 +51,14 @@ namespace VaccineAPI.Services
             catch (Exception e) { Console.Error.WriteLine("[PUSH] Could not load service account: " + e.Message); }
         }
 
+        // AppFlavor sent by the Flutter Vaccine.pk parent app (the Vaccination Centre one sends "parent-vc";
+        // the old Capacitor app sends "parent"). Only this flavor is filtered.
+        public const string VpkParentFlavor = "parent-vpk";
+
+        // Drops Vaccine.pk parent-app phones unless the child is Doctor 1's. Other phones always stay.
+        public static List<DeviceToken> ForChildDoctor(List<DeviceToken> tokens, long? childDoctorId)
+            => childDoctorId == 1 ? tokens : tokens.Where(x => x.AppFlavor != VpkParentFlavor).ToList();
+
         public static bool Enabled => _cred != null && !string.IsNullOrEmpty(_projectId);
 
         // Fire-and-forget. Never throws into the caller's request.
@@ -109,11 +117,21 @@ namespace VaccineAPI.Services
                 }
 
                 var tokens = await db.DeviceTokens.Where(x => x.RecipientType == recipientType && x.RecipientId == recipientId).ToListAsync();
+                var registered = tokens.Count;
+                // R4: a phone with the Vaccine.pk parent app gets only pushes about Doctor 1's children.
+                if (recipientType == "PARENT" && tokens.Any(x => x.AppFlavor == VpkParentFlavor)
+                    && data != null && data.TryGetValue("childId", out var cid) && long.TryParse(cid, out var childId))
+                {
+                    var doctorId = await db.Childs.Where(c => c.Id == childId).Select(c => (long?)c.Clinic.DoctorId).FirstOrDefaultAsync();
+                    tokens = ForChildDoctor(tokens, doctorId);
+                }
                 res.Tokens = tokens.Count;
                 if (tokens.Count == 0)
                 {
                     res.Result = "no_tokens";
-                    res.Detail = "Recipient has no registered device";
+                    res.Detail = registered == 0
+                        ? "Recipient has no registered device"
+                        : "Only Vaccine.pk app devices, and the child is with another doctor";
                     return res;
                 }
 

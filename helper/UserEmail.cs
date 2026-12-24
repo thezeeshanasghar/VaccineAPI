@@ -18,6 +18,8 @@ namespace VaccineAPI
     {
         // Vaccine.pk parent app on Play. Doctor 1 patients only (ALERT_APP_LINK_SPEC.md).
         public const string VaccinePkAppUrl = "https://play.google.com/store/apps/details?id=vaccine.pk.app&referrer=utm_source%3Dalert";
+        // Same app, tagged for registration installs (ALERT_APP_LINK_SPEC.md D6).
+        public const string VaccinePkAppRegistrationUrl = "https://play.google.com/store/apps/details?id=vaccine.pk.app&referrer=utm_source%3Dregistration";
 
         #region Parent Email
 
@@ -26,6 +28,15 @@ namespace VaccineAPI
             string honorific = child.Gender == "Girl" ? "Miss." : "Mr.";
             string openAppUrl = "https://client.vaccinationcentre.com/child?t=" + Uri.EscapeDataString(linkToken);
             string maskedPassword = "••••";
+            // Doctor 1 = Vaccine.pk (D7): Play button first; the one-tap sign-in link stays, since the password is masked.
+            bool isVaccinePk = child.Clinic?.Doctor?.Id == 1;
+            string poweredByLine = isVaccinePk
+                ? @"<div style=""font-size:11.5px;color:#5B7480;margin-top:6px;"">Powered by Vaccine.pk</div>"
+                : "";
+            string actions = isVaccinePk
+                ? $@"<a href=""{VaccinePkAppRegistrationUrl}"" style=""display:block;width:100%;box-sizing:border-box;text-align:center;background:#3B6FE0;color:#ffffff;font-weight:700;font-size:15px;padding:14px 20px;border-radius:9px;text-decoration:none;"">Get the Vaccine.pk app</a>
+    <p style=""text-align:center;font-size:13px;margin:12px 0 0;""><a href=""{openAppUrl}"" style=""color:#3B6FE0;"">Or open your records in the browser</a></p>"
+                : $@"<a href=""{openAppUrl}"" style=""display:block;width:100%;box-sizing:border-box;text-align:center;background:#3B6FE0;color:#ffffff;font-weight:700;font-size:15px;padding:14px 20px;border-radius:9px;text-decoration:none;"">Open app now</a>";
 
             string body = $@"
 <div style=""font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #DCE7E8;border-radius:14px;overflow:hidden;"">
@@ -35,6 +46,7 @@ namespace VaccineAPI
     </div>
     <h1 style=""font-size:20px;line-height:1.3;margin:0 0 6px;font-weight:700;color:#0E2A38;"">Registration confirmed</h1>
     <p style=""font-size:14.5px;color:#5B7480;margin:0;line-height:1.5;"">{honorific} {child.Name}, your account is active at {child.Clinic.Name}</p>
+    {poweredByLine}
   </div>
   <div style=""padding:26px 32px 8px;"">
     <p style=""font-size:11.5px;font-weight:700;letter-spacing:0.07em;text-transform:uppercase;color:#5B7480;margin:0 0 12px;"">Sign in details</p>
@@ -66,7 +78,7 @@ namespace VaccineAPI
     </div>
   </div>
   <div style=""margin:26px 32px 30px;"">
-    <a href=""{openAppUrl}"" style=""display:block;width:100%;box-sizing:border-box;text-align:center;background:#3B6FE0;color:#ffffff;font-weight:700;font-size:15px;padding:14px 20px;border-radius:9px;text-decoration:none;"">Open app now</a>
+    {actions}
   </div>
 </div>";
 

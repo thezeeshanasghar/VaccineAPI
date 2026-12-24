@@ -321,12 +321,16 @@ namespace VaccineAPI.Controllers
         public Response<IEnumerable<ChildDTO>> GetChildByUser(long id)
         {
             var dbChilds = _db.Childs.Include(x => x.User).Where(x => x.UserId == id).OrderByDescending(x => x.Id).ToList();
+            // The Vaccine.pk parent app shows only Doctor 1's children and refuses accounts with none (APP_BRAND_RULES R4).
+            var clinicIds = dbChilds.Select(c => c.ClinicId).Distinct().ToList();
+            var doctor1Clinics = _db.Clinics.Where(c => clinicIds.Contains(c.Id) && c.DoctorId == 1).Select(c => c.Id).ToHashSet();
             List<ChildDTO> childDTOs = new List<ChildDTO>();
             foreach (var child in dbChilds)
             {
                 ChildDTO childDTO = _mapper.Map<ChildDTO>(child);
                 childDTO.CountryCode = child.User.CountryCode;
                 childDTO.MobileNumber = child.User.MobileNumber;
+                childDTO.IsHomeBookingDoctor = doctor1Clinics.Contains(child.ClinicId);
                 childDTOs.Add(childDTO);
             }
 

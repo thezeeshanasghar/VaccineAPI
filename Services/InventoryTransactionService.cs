@@ -213,28 +213,31 @@ namespace VaccineAPI.Services
             var usable = rows.Where(s => s.Quantity > 0);
             if (ExcludeExpiredFromFefo && asOf.HasValue)
                 usable = usable.Where(s => !s.Expiry.HasValue || s.Expiry.Value.Date >= asOf.Value.Date);
-            return OrderForUse(usable);
+            return OrderForUse(usable, asOf);
         }
 
         // Lot identity for ordering: trimmed BatchLot + expiry day.
         public static string LotKey(Stock s) =>
             (s.BatchLot ?? "").Trim() + "|" + (s.Expiry.HasValue ? s.Expiry.Value.ToString("yyyy-MM-dd") : "");
 
-        // The one draw order (BATCH_USE_FIRST_SPEC §2): expiry day (undated last) → pinned lot →
-        // smaller lot total → older lot → within a lot, oldest row first. Rows of one lot stay together.
-        public static List<Stock> OrderForUse(IEnumerable<Stock> rows)
+        // The one draw order (BATCH_USE_FIRST_SPEC §2, v2): the doctor's pinned lot first (it beats
+        // an earlier expiry), then FEFO — expiry day (undated last) → smaller lot total → older lot →
+        // within a lot, oldest row first. Rows of one lot stay together. An expired pinned lot loses
+        // its place (it is never drawn ahead of usable stock); the expiry day itself is still usable.
+        public static List<Stock> OrderForUse(IEnumerable<Stock> rows, DateTime? asOf = null)
         {
             var list = rows.ToList();
+            var day = (asOf ?? Pkt.Today()).Date;
             var lots = list.GroupBy(LotKey).ToDictionary(g => g.Key, g => new
             {
                 Total = g.Sum(s => s.Quantity),
-                Pinned = g.Any(s => s.UseFirst),
+                Pinned = g.Any(s => s.UseFirst && (!s.Expiry.HasValue || s.Expiry.Value.Date >= day)),
                 MinId = g.Min(s => s.Id)
             });
             return list
-                .OrderBy(s => s.Expiry.HasValue ? 0 : 1)
+                .OrderBy(s => lots[LotKey(s)].Pinned ? 0 : 1)
+                .ThenBy(s => s.Expiry.HasValue ? 0 : 1)
                 .ThenBy(s => s.Expiry.HasValue ? s.Expiry.Value.Date : DateTime.MaxValue)
-                .ThenBy(s => lots[LotKey(s)].Pinned ? 0 : 1)
                 .ThenBy(s => lots[LotKey(s)].Total)
                 .ThenBy(s => lots[LotKey(s)].MinId)
                 .ThenBy(s => s.Id)

@@ -7,7 +7,7 @@ using Xunit;
 
 namespace VaccineAPI.Tests.Cases
 {
-    /// <summary>Draw order (BATCH_USE_FIRST_SPEC §2): expiry → Use first → smaller lot → older; a lot's rows stay together.</summary>
+    /// <summary>Draw order (BATCH_USE_FIRST_SPEC §2 v2): Use first → expiry → smaller lot → older; a lot's rows stay together.</summary>
     public class BatchUseFirstOrderTests
     {
         static readonly DateTime Jan = new DateTime(2029, 1, 31);
@@ -25,22 +25,45 @@ namespace VaccineAPI.Tests.Cases
         [Fact]
         public void SameExpiry_SmallerLotFirst_LotRowsTogether()
         {
-            var ids = InventoryTransactionService.OrderForUse(Nimenrix(false)).Select(s => s.Id).ToList();
+            var ids = InventoryTransactionService.OrderForUse(Nimenrix(false), new DateTime(2028, 6, 1)).Select(s => s.Id).ToList();
             Assert.Equal(new[] { 4, 2, 1, 3, 5, 6 }, ids);
         }
 
         [Fact]
         public void PinnedLot_BeatsSameExpiry()
         {
-            var ids = InventoryTransactionService.OrderForUse(Nimenrix(true)).Select(s => s.Id).ToList();
+            var ids = InventoryTransactionService.OrderForUse(Nimenrix(true), new DateTime(2028, 6, 1)).Select(s => s.Id).ToList();
             Assert.Equal(new[] { 1, 3, 4, 2, 5, 6 }, ids);
         }
 
         [Fact]
-        public void Pin_NeverBeatsEarlierExpiry()
+        public void Pin_BeatsEarlierExpiry()
         {
             var rows = new List<Stock> { S(1, "LATE", new DateTime(2030, 1, 1), 5, pin: true), S(2, "EARLY", Jan, 500) };
-            Assert.Equal("EARLY", InventoryTransactionService.OrderForUse(rows).First().BatchLot);
+            var asOf = new DateTime(2028, 6, 1);
+            Assert.Equal("LATE", InventoryTransactionService.OrderForUse(rows, asOf).First().BatchLot);
+        }
+
+        [Fact]
+        public void NoPin_IsFefo()
+        {
+            var rows = new List<Stock> { S(1, "LATE", new DateTime(2030, 1, 1), 5), S(2, "EARLY", Jan, 500) };
+            Assert.Equal("EARLY", InventoryTransactionService.OrderForUse(rows, new DateTime(2028, 6, 1)).First().BatchLot);
+        }
+
+        [Fact]
+        public void ExpiredPin_LosesItsPlace()
+        {
+            // Same expiry, both past: with the pin ignored, the smaller lot comes first.
+            var rows = new List<Stock> { S(1, "OLDPIN", Jan, 500, pin: true), S(2, "SMALL", Jan, 5) };
+            Assert.Equal("SMALL", InventoryTransactionService.OrderForUse(rows, Jan.AddDays(1)).First().BatchLot);
+        }
+
+        [Fact]
+        public void Pin_StillHolds_OnItsExpiryDay()
+        {
+            var rows = new List<Stock> { S(1, "PIN", new DateTime(2029, 3, 1), 5, pin: true), S(2, "EARLY", Jan, 50) };
+            Assert.Equal("PIN", InventoryTransactionService.OrderForUse(rows, Jan).First().BatchLot);
         }
 
         [Fact]

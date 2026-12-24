@@ -188,7 +188,7 @@ namespace VaccineAPI.Controllers
                     && (s.ClinicId == clinicId || (s.ClinicId == null && s.Bill != null && s.Bill.ClinicId == clinicId)))
                 .ToListAsync();
 
-            // Same order the server draws in (expiry → Use first → smaller lot → older).
+            // Same order the server draws in (Use first → expiry → smaller lot → older).
             var ordered = VaccineAPI.Services.InventoryTransactionService.OrderForUse(stocks)
                 .Select(s => new
                 {

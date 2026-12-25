@@ -137,6 +137,8 @@ namespace VaccineAPI.Controllers
             {
                 return new Response<DoctorDTO>(false, "Name, email, mobile number and password are required.", null);
             }
+            if (doctorDTO.Password.Length < 8)
+                return new Response<DoctorDTO>(false, "Password must be at least 8 characters.", null);
             var phoneErr = PhoneRules.Check(doctorDTO.CountryCode, doctorDTO.MobileNumber, out var phoneNorm);
             if (phoneErr != null) return new Response<DoctorDTO>(false, phoneErr, null);
             doctorDTO.MobileNumber = phoneNorm;
@@ -190,6 +192,8 @@ namespace VaccineAPI.Controllers
                 // POST /api/doctor is anonymous: never trust privilege/billing fields from the body.
                 // Everything the owner grants (modules, own website/email, SMS quota, SMTP) starts off.
                 doctorDB.Id = 0;
+                doctorDB.User = userDB;       // never a User or Clinics sent in the body
+                doctorDB.Clinics = new HashSet<Clinic>();
                 doctorDB.AllowSupplier = false;
                 doctorDB.AllowFinancial = false;
                 doctorDB.AllowSalesReport = false;
@@ -269,6 +273,7 @@ namespace VaccineAPI.Controllers
                 var senderForNewDoctor = EmailSenderResolver.Resolve(null, _db);
                 UserEmail.SendEmail(doctorDTO.Email, body, sender: senderForNewDoctor);
             }
+            doctorDTO.Password = ""; // never echo the password back
             return new Response<DoctorDTO>(true, null, doctorDTO);
         }
 
@@ -336,7 +341,7 @@ namespace VaccineAPI.Controllers
 
         }
 
-        [RolesOnly("SUPERADMIN")]
+        [AdminOnly]
         [HttpPut("{id}/update-permission")]
         public Response<DoctorDTO> UpdatePermissions(int Id, DoctorDTO doctorDTO)
         {
@@ -370,7 +375,7 @@ namespace VaccineAPI.Controllers
             return new Response<DoctorDTO>(true, null, doctorDTO);
         }
 
-        [RolesOnly("SUPERADMIN")]
+        [AdminOnly]
         [HttpPut("{id}/validUpto")]
         public Response<DoctorDTO> ChangeValidity(int Id, DoctorDTO doctorDTO)
         {
@@ -482,7 +487,7 @@ namespace VaccineAPI.Controllers
             return phoneNumber;
         }
 
-        [RolesOnly("SUPERADMIN")]
+        [AdminOnly]
         [HttpDelete("{id}")]
         public Response<string> Delete(int Id)
         {
@@ -607,12 +612,17 @@ namespace VaccineAPI.Controllers
                 return StatusCode(500, $"An error occurred while updating schedules for child ID {childId}: {ex.Message}");
             }
         }
+        // VacAdmin's doctor list. Was public and carried every doctor's password.
+        [AdminOnly]
         [HttpGet("allDoc")]
         public async Task<Response<List<DoctorDTO>>> GetDoc()
         {
 
-            var dbdoctor = await _db.Doctors.Include(x => x.User).Include(x => x.Clinics).ToListAsync();
+            var dbdoctor = await _db.Doctors.Include(x => x.User).Include(x => x.Clinics)
+                .Where(x => !x.User.MobileNumber.StartsWith(VaccineAPI.Services.DoctorEraser.ErasedMobilePrefix)).ToListAsync();
             List<DoctorDTO> doctorDTO = _mapper.Map<List<DoctorDTO>>(dbdoctor);
+            foreach (var d in doctorDTO)
+                if (d.User != null) { d.User.Password = ""; d.User.SecurityStamp = ""; }
 
             if (dbdoctor == null)
                 return new Response<List<DoctorDTO>>(false, "Not Found", null);
@@ -691,6 +701,7 @@ namespace VaccineAPI.Controllers
                 var doctors = await _db.Doctors
                     .Include(x => x.Clinics)
                     .Where(x => x.Clinics.Any())  // Only get doctors that have clinics
+                    .Where(x => !x.User.MobileNumber.StartsWith(VaccineAPI.Services.DoctorEraser.ErasedMobilePrefix))
                     .OrderBy(x => x.Id)
                     .ToListAsync();
 

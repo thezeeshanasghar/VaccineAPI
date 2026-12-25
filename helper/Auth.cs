@@ -305,7 +305,9 @@ namespace VaccineAPI
             if (post && (p == "/api/doctor" || p == "/api/upload" || p == "/api/child/agent-register")) return true;
             if (post && p.StartsWith("/api/doctor/") && p.EndsWith("/update-images")) return true;
             if (post && (p == "/api/personalassistant/signup" || p == "/api/manager/signup")) return true;
-            if (get && (p == "/api/doctor/alldoc" || p == "/api/doctor/with-clinics")) return true;
+            if (get && p == "/api/doctor/with-clinics") return true;
+            // A doctor asking for (or cancelling) account deletion proves identity with mobile + password.
+            if (post && (p == "/api/doctor-deletion/request" || p == "/api/doctor-deletion/cancel")) return true;
             if (get && (p == "/api/city" || p == "/api/city/names" || p == "/api/vaccineinfo" || p.StartsWith("/api/vaccineinfo/")))
                 return true;
 

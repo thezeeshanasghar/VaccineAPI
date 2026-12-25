@@ -154,4 +154,19 @@ namespace VaccineAPI
             }
         }
     }
+
+    // Super admin token required in EVERY Auth mode. [RolesOnly("SUPERADMIN")] lets a caller with no token
+    // through while Auth:Mode is Log; actions that erase or grant must not depend on that switch.
+    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
+    public sealed class AdminOnlyAttribute : ActionFilterAttribute
+    {
+        public override void OnActionExecuting(ActionExecutingContext ctx)
+        {
+            var id = AuthContext.Current;
+            if (id != null && id.Role == "SUPERADMIN") return;
+            ctx.Result = id == null
+                ? new JsonResult(new { IsSuccess = false, Unauthorized = true, Message = "Session expired. Please sign in again." }) { StatusCode = 401 }
+                : new JsonResult(new { IsSuccess = false, Message = "You do not have access to this." }) { StatusCode = 403 };
+        }
+    }
 }

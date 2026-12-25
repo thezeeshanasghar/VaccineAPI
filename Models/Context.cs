@@ -165,6 +165,7 @@ namespace VaccineAPI.Models
         public DbSet<PaCashHandover> PaCashHandovers { get; set; }
         public DbSet<PaShift> PaShifts { get; set; }
         public DbSet<DeviceToken> DeviceTokens { get; set; }
+        public DbSet<DoctorDeletionRequest> DoctorDeletionRequests { get; set; }
         public DbSet<PushLog> PushLogs { get; set; }
         public DbSet<PushAttempt> PushAttempts { get; set; }
         public DbSet<PaLocation> PaLocations { get; set; }

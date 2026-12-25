@@ -207,6 +207,7 @@ namespace VaccineAPI.Controllers
                     a.WindowMinutes,
                     a.Area,
                     a.VisitCompletedAt,
+                    a.HandoverDoneAt,
                     StopNumber    = stopNumbers.ContainsKey(a.Id) ? stopNumbers[a.Id] : (int?)null,
                     ChildId       = a.ChildId,
                     Name          = child != null ? child.Name      : "",
@@ -1880,10 +1881,10 @@ namespace VaccineAPI.Controllers
 
                 // Push to the PA (the Notification row is what triggers it).
                 var createKid = await _db.Childs.FindAsync(dto.ChildId);
-                // A future-dated scheduled visit sits under Others until its day (PA_DAILY_ROUTE_SPEC §53),
-                // so name the day instead of sending the PA to an empty Today tab.
-                var whereToLook = assignment.IsScheduledVisit && assignment.TargetDate.HasValue && assignment.TargetDate.Value.Date > Pkt.Today()
-                    ? $" Visit is on {assignment.TargetDate.Value:ddd dd MMM}. It's under Others until that day."
+                // A future-dated job (visit or clinic) sits under Upcoming until its day (PA_ASSIGNMENTS_THREE_TABS_SPEC),
+                // so name the day. No tab name here: older app versions have different tabs.
+                var whereToLook = assignment.TargetDate.HasValue && assignment.TargetDate.Value.Date > Pkt.Today()
+                    ? $" Visit is on {assignment.TargetDate.Value:ddd dd MMM}. Open Assignments to see it."
                     : " Open Assignments to see the visit.";
                 VaccineAPI.Services.NotifyHelper.Add(_db, "PaNewAssignment", "PA", dto.PersonalAssistantId, "New patient assigned",
                     $"{createKid?.Name ?? "A patient"} has been assigned to you: {await DoseListFor(assignment.Id)}.{whereToLook}", dto.ChildId, dto.ClinicId);

@@ -232,6 +232,15 @@ namespace VaccineAPI.Controllers
             }
         }
 
+        // Vaccine.pk patients: the same words as the WhatsApp reminder, plus the reason (ALERT_APP_LINK_SPEC.md v2).
+        private string VaccinePkFollowUpEmail(string childName, FollowUp f, string siteUrl, User? parent, long parentUserId)
+        {
+            string line = AlertText.FollowUpLine(childName, f.NextVisitDate ?? Pkt.Today(), Pkt.Today());
+            if (!string.IsNullOrWhiteSpace(f.Disease)) line += "\nReason: " + f.Disease.Trim();
+            return AlertText.WhatsApp(line, true, childName, siteUrl, parent,
+                PatientBrand.HasVaccinePkApp(_db, parentUserId), bold: false);
+        }
+
         [HttpGet("followupmail/{ChildId}")]
         public Response<object> SendAlertEmail(long ChildId)
         {
@@ -281,11 +290,14 @@ namespace VaccineAPI.Controllers
                 You can view your child's record at: {siteUrl}
                 ID: {mobile}
                 Password: {password}
-{(child.Clinic.Doctor?.Id == 1 ? "\n                Get the Vaccine.pk app: " + UserEmail.VaccinePkAppUrl + "\n" : "")}
+
                 Thanks,
                 {child.Clinic.Name}
 
                 Note: This is an automated reminder. Please do not reply to this email.";
+
+                if (PatientBrand.IsVaccinePk(child.Clinic.Doctor?.Id))
+                    emailBody = VaccinePkFollowUpEmail(child.Name, nextSchedule, siteUrl, child.User, child.UserId);
 
                 var followUpSender = EmailSenderResolver.Resolve(child.Clinic.Doctor, _db);
                 UserEmail.SendEmail(child.Email, emailBody, "Follow-up Reminder", sender: followUpSender);
@@ -375,7 +387,7 @@ namespace VaccineAPI.Controllers
                     string siteUrl = LinkLoginToken.ChildPageUrl("followup", child.Id,
                         LinkLoginToken.Generate(child.UserId, child.Id, LinkLoginSecret()));
 
-                    string body;
+                    string body = "";
                     if (dbFollowUps.Any())
                     {
                         body =
@@ -393,13 +405,18 @@ namespace VaccineAPI.Controllers
                                 You can view your child's record at: {siteUrl}
                                 ID: {mobile}
                                 Password: {password}
-{(clinic.Doctor?.Id == 1 ? "\n                                Get the Vaccine.pk app: " + UserEmail.VaccinePkAppUrl + "\n" : "")}
+
                                 Thanks,
                                 {clinic.Name}
 
                                 Note: This is an automated reminder. Please do not reply to this email.";
                     }
-                    else
+                    if (dbFollowUps.Any() && PatientBrand.IsVaccinePk(clinic.Doctor?.Id))
+                    {
+                        body = VaccinePkFollowUpEmail(child.Name, dbFollowUps.First(), siteUrl,
+                            children.First(c => c.Id == child.Id).User, child.UserId);
+                    }
+                    else if (!dbFollowUps.Any())
                     {
                         body = "No upcoming follow-up schedules found.";
                     }

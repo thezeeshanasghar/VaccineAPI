@@ -126,7 +126,7 @@ namespace VaccineAPI
 
             DateTime today = Pkt.NowWall().Date;
             string logoTag = BuildLogoImgTag(child.Clinic?.MonogramImage, contentRootPath);
-            bool isVaccinePkBranded = child.Clinic?.Doctor?.Id == 1;
+            bool isVaccinePkBranded = PatientBrand.IsVaccinePk(child.Clinic?.Doctor?.Id);
             string poweredByLine = isVaccinePkBranded
                 ? @"<div style=""font-size:11.5px;color:#5B7480;"">Powered by Vaccine.pk</div>"
                 : "";
@@ -164,9 +164,37 @@ namespace VaccineAPI
             string loginId = WebUtility.HtmlEncode(child.User?.MobileNumber ?? "");
             string loginPassword = WebUtility.HtmlEncode(child.User?.Password ?? "");
             string recordUrl = LinkLoginToken.ChildPageUrl("vaccine", child.Id, linkToken);
-            string appLinkBlock = isVaccinePkBranded
-                ? $@"<p style=""font-size:13px;color:#5B7480;margin:14px 0 0;"">Get the Vaccine.pk app: <a href=""{VaccinePkAppUrl}"" style=""color:#2E9FB5;font-weight:700;"">{VaccinePkAppUrl}</a></p>"
-                : "";
+            // Vaccine.pk (ALERT_APP_LINK_SPEC.md v2): the app leads, then the record, then ID and password. A parent
+            // who already has the app gets one button. Other doctors keep the record button first.
+            bool hasApp = isVaccinePkBranded && PatientBrand.HasVaccinePkApp(db, child.UserId);
+            const string mainBtn = "display:block;box-sizing:border-box;text-align:center;background:#3B6FE0;color:#ffffff;font-weight:700;font-size:15px;padding:14px 20px;border-radius:9px;text-decoration:none;";
+            const string secondBtn = "display:block;box-sizing:border-box;text-align:center;background:#ffffff;color:#2D56B0;border:1px solid #3B6FE0;font-weight:700;font-size:15px;padding:13px 20px;border-radius:9px;text-decoration:none;";
+            string actionBlock = hasApp
+                ? $@"<a href=""{recordUrl}"" style=""{mainBtn}"">Open in your Vaccine.pk app and book</a>"
+                : isVaccinePkBranded
+                ? $@"<a href=""{VaccinePkAppUrl}"" style=""{mainBtn}"">Book it in the free Vaccine.pk app</a>
+    <p style=""font-size:13.5px;color:#5B7480;margin:14px 0 18px;line-height:1.7;"">In the app you can:<br>&#10003; Book a visit<br>&#10003; See all your children's vaccines<br>&#10003; Get a reminder before the next one</p>
+    <a href=""{recordUrl}"" style=""{secondBtn}"">Open {child.Name}'s record</a>
+    <p style=""font-size:13px;color:#5B7480;margin:10px 0 14px;"">Already installed, or on iPhone? Use this button, no password needed. It works for {LinkLoginToken.ValidDays} days.</p>"
+                : $@"<a href=""{recordUrl}"" style=""{mainBtn}"">View vaccination record</a>
+    <p style=""font-size:13px;color:#5B7480;margin:14px 0 10px;"">Or sign in at <a href=""https://client.vaccinationcentre.com"" style=""color:#2E9FB5;font-weight:700;"">client.vaccinationcentre.com</a></p>";
+            string intro = isVaccinePkBranded
+                ? (hasApp ? "Open your app to see the details and book a visit." : "Get the app to see the details and book a visit.")
+                : "Please confirm your appointment with the clinic to keep the schedule on track.";
+            string contactLines = isVaccinePkBranded ? "" : $@"
+    <p style=""margin:0;"">To reschedule or confirm this appointment, contact the clinic directly.</p>
+    <p style=""margin-top:6px;"">&#128222; {child.Clinic.PhoneNumber}</p>";
+
+            string credentials = hasApp ? "" : $@"<table role=""presentation"" width=""100%"" cellpadding=""0"" cellspacing=""0"" style=""border:1px solid #DCE7E8;border-radius:10px;border-collapse:separate;overflow:hidden;"">
+      <tr>
+        <td style=""padding:12px 16px;font-size:13.5px;color:#5B7480;"">ID</td>
+        <td style=""padding:12px 16px;font-size:14.5px;font-weight:600;font-family:ui-monospace,Menlo,Consolas,monospace;text-align:right;"">{loginId}</td>
+      </tr>
+      <tr>
+        <td style=""padding:12px 16px;font-size:13.5px;color:#5B7480;border-top:1px solid #DCE7E8;"">Password</td>
+        <td style=""padding:12px 16px;font-size:14.5px;font-weight:600;font-family:ui-monospace,Menlo,Consolas,monospace;text-align:right;border-top:1px solid #DCE7E8;"">{loginPassword}</td>
+      </tr>
+    </table>";
 
             string body = $@"
 <div style=""font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #DCE7E8;border-radius:14px;overflow:hidden;"">
@@ -180,37 +208,27 @@ namespace VaccineAPI
   <div style=""padding:32px 32px 8px;"">
     <p style=""font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#2E9FB5;margin:0 0 10px;"">Vaccination reminder</p>
     <h1 style=""font-size:21px;line-height:1.4;margin:0 0 6px;font-weight:700;color:#0E2A38;"">{headline}</h1>
-    <p style=""font-size:14.5px;color:#5B7480;margin:0 0 24px;line-height:1.6;"">Please confirm your appointment with the clinic to keep the schedule on track.</p>
+    <p style=""font-size:14.5px;color:#5B7480;margin:0 0 24px;line-height:1.6;"">{intro}</p>
   </div>
   <div style=""margin:0 32px 24px;"">
     {doseCardsBuilder}
   </div>
   <div style=""margin:0 32px 24px;"">
-    <a href=""{recordUrl}"" style=""display:block;box-sizing:border-box;text-align:center;background:#3B6FE0;color:#ffffff;font-weight:700;font-size:15px;padding:14px 20px;border-radius:9px;text-decoration:none;"">View vaccination record</a>
-    <p style=""font-size:13px;color:#5B7480;margin:14px 0 10px;"">Or sign in at <a href=""https://client.vaccinationcentre.com"" style=""color:#2E9FB5;font-weight:700;"">client.vaccinationcentre.com</a></p>
-    <table role=""presentation"" width=""100%"" cellpadding=""0"" cellspacing=""0"" style=""border:1px solid #DCE7E8;border-radius:10px;border-collapse:separate;overflow:hidden;"">
-      <tr>
-        <td style=""padding:12px 16px;font-size:13.5px;color:#5B7480;"">ID</td>
-        <td style=""padding:12px 16px;font-size:14.5px;font-weight:600;font-family:ui-monospace,Menlo,Consolas,monospace;text-align:right;"">{loginId}</td>
-      </tr>
-      <tr>
-        <td style=""padding:12px 16px;font-size:13.5px;color:#5B7480;border-top:1px solid #DCE7E8;"">Password</td>
-        <td style=""padding:12px 16px;font-size:14.5px;font-weight:600;font-family:ui-monospace,Menlo,Consolas,monospace;text-align:right;border-top:1px solid #DCE7E8;"">{loginPassword}</td>
-      </tr>
-    </table>
-    {appLinkBlock}
+    {actionBlock}
+    {credentials}
   </div>
   <hr style=""border:none;border-top:1px solid #DCE7E8;margin:0 32px;"">
   <div style=""padding:20px 32px 28px;font-size:12px;color:#5B7480;line-height:1.7;"">
-    <p style=""font-weight:700;color:#0E2A38;font-size:13px;margin:0 0 4px;"">{child.Clinic.Name}</p>
-    <p style=""margin:0;"">To reschedule or confirm this appointment, contact the clinic directly.</p>
-    <p style=""margin-top:6px;"">&#128222; {child.Clinic.PhoneNumber}</p>
+    <p style=""font-weight:700;color:#0E2A38;font-size:13px;margin:0 0 4px;"">{child.Clinic.Name}</p>{contactLines}
   </div>
 </div>";
 
             string subject = dueDoses.Count == 1
                 ? $"{child.Name} has a vaccine due today — {child.Clinic.Name}"
                 : $"{child.Name} has {doseCount} due today — {child.Clinic.Name}";
+
+            // "due today" only when true. Other doctors' subject is unchanged.
+            if (isVaccinePkBranded) subject = $"{headline} — {child.Clinic.Name}";
 
             var sender = EmailSenderResolver.Resolve(child.Clinic?.Doctor, db);
             SendEmail(child.Email, body, subject, isHtml: true, sender: sender);

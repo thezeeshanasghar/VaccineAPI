@@ -59,6 +59,8 @@ namespace VaccineAPI.ModelDTO
         // Filled by the schedule endpoint only, for the parent app's "WhatsApp the clinic" buttons, and only for
         // Doctor 1's patients: other doctors' parents get no contact button (owner's decision).
         public string? ClinicPhone { get; set; }
+        // One-tap record link for the registration WhatsApp. Filled only by POST child, for signed-in staff.
+        public string? RecordUrl { get; set; }
 
         public long UserId { get; set; }
         public UserDTO User { get; set; } = null!;

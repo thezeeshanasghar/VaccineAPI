@@ -66,7 +66,7 @@ namespace VaccineAPI
                 : line + "\nVaccine.pk app: " + UserEmail.VaccinePkAppUrl + "\nRecord: " + recordUrl + "\nID: " + SignIn(parent);
 
         // ID is the mobile number without country code, as the sign-in page expects. That page starts on 92.
-        private static string SignIn(User? parent)
+        public static string SignIn(User? parent)
         {
             string cc = new string((parent?.CountryCode ?? "").Where(char.IsDigit).ToArray());
             return (parent?.MobileNumber ?? "") + (cc == "" || cc == "92" ? "" : "\nCountry code: +" + cc)

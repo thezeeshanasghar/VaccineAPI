@@ -21,16 +21,20 @@ namespace VaccineAPI
         // Same app, tagged for registration installs (ALERT_APP_LINK_SPEC.md D6).
         public const string VaccinePkAppRegistrationUrl = "https://play.google.com/store/apps/details?id=vaccine.pk.app&referrer=utm_source%3Dregistration";
 
+        // Same app, tagged for "Send app login" installs (SEND_APP_LOGIN_SPEC.md).
+        public const string VaccinePkAppLoginUrl = "https://play.google.com/store/apps/details?id=vaccine.pk.app&referrer=utm_source%3Dapplogin";
+
         #region Parent Email
 
         public static string ParentEmail(Child child, string linkToken, string contentRootPath, Context db)
         {
             string honorific = child.Gender == "Girl" ? "Miss." : "Mr.";
-            string openAppUrl = "https://client.vaccinationcentre.com/child?t=" + Uri.EscapeDataString(linkToken);
+            // The app claims only /child/... links, so this one can open in it (SEND_APP_LOGIN_SPEC.md F3).
+            string openAppUrl = LinkLoginToken.ChildPageUrl("vaccine", child.Id, linkToken);
             // Owner 2026-12-24: show the real password, like the alert emails.
             string loginPassword = WebUtility.HtmlEncode(child.User?.Password ?? "");
             // Doctor 1 = Vaccine.pk (D7): Play button first; the one-tap sign-in link stays as a second link.
-            bool isVaccinePk = child.Clinic?.Doctor?.Id == 1;
+            bool isVaccinePk = PatientBrand.IsVaccinePk(child.Clinic?.Doctor?.Id);
             string poweredByLine = isVaccinePk
                 ? @"<div style=""font-size:11.5px;color:#5B7480;margin-top:6px;"">Powered by Vaccine.pk</div>"
                 : "";
@@ -85,6 +89,45 @@ namespace VaccineAPI
 
             var sender = EmailSenderResolver.Resolve(child.Clinic?.Doctor, db);
             return SendEmail(child.Email, body, "Registration confirmed", isHtml: true, sender: sender);
+        }
+
+        // "Send app login" email. Returns null on success, else the reason.
+        public static string AppLoginEmail(Child child, string linkToken, Context db)
+        {
+            string E(string s) => WebUtility.HtmlEncode(s ?? "");
+            bool vpk = PatientBrand.IsVaccinePk(child.Clinic?.DoctorId);
+            string title = AppLoginText.Name(child.Name) + "'s vaccination record";
+            string recordUrl = E(LinkLoginToken.ChildPageUrl("vaccine", child.Id, linkToken));
+            const string btn = "display:block;box-sizing:border-box;text-align:center;font-weight:700;font-size:15px;padding:14px 20px;border-radius:9px;text-decoration:none;margin:0 0 14px;";
+            const string solid = btn + "background:#3563C9;color:#ffffff;border:1px solid #3563C9;";
+            const string outline = btn + "background:#ffffff;color:#2D56B0;border:1px solid #3563C9;";
+            const string text = "font-size:14.5px;line-height:1.5;margin:0 0 14px;";
+            const string site = @"<a href=""https://client.vaccinationcentre.com"" style=""color:#2D56B0;"">client.vaccinationcentre.com</a>";
+
+            string Row(string label, string value, bool first) => $@"
+      <tr>
+        <td style=""padding:12px 16px;font-size:13.5px;color:#526475;{(first ? "" : "border-top:1px solid #DCE7E8;")}"">{label}</td>
+        <td style=""padding:12px 16px;font-size:14.5px;font-weight:700;text-align:right;{(first ? "" : "border-top:1px solid #DCE7E8;")}"">{E(value)}</td>
+      </tr>";
+            string cc = new string((child.User?.CountryCode ?? "").Where(char.IsDigit).ToArray());
+            string rows = Row("ID", child.User?.MobileNumber, true)
+                + (cc == "" || cc == "92" ? "" : Row("Country code", "+" + cc, false))
+                + Row("Password", child.User?.Password, false);
+
+            string clinicPhone = (child.Clinic?.PhoneNumber ?? "").Trim();
+            string body = $@"
+<div style=""font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;max-width:600px;margin:0 auto;background:#ffffff;color:#0E2A38;border:1px solid #DCE7E8;border-radius:14px;padding:28px 24px;"">
+  <h1 style=""font-size:21px;line-height:1.3;margin:0 0 {(vpk ? "6px" : "20px")};text-align:center;"">{E(title)}</h1>
+  {(vpk ? @"<p style=""font-size:13px;color:#526475;margin:0 0 20px;text-align:center;"">Powered by Vaccine.pk</p>" : "")}
+  {(vpk ? $@"<a href=""{E(VaccinePkAppLoginUrl)}"" style=""{solid}"">Get the Vaccine.pk app</a>" : "")}
+  <a href=""{recordUrl}"" style=""{(vpk ? outline : solid)}"">Open the record</a>
+  <p style=""{text}"">{(vpk ? "On Android, get the app first, then press Open the record. On iPhone, just press Open the record. No password needed." : "No password needed.")}</p>
+  <p style=""{text}"">The record button works for {LinkLoginToken.ValidDays} days. After that, {(vpk ? "sign in to the app, or on iPhone at" : "sign in at")} {site}, with:</p>
+  <table role=""presentation"" width=""100%"" cellpadding=""0"" cellspacing=""0"" style=""border:1px solid #DCE7E8;border-radius:10px;border-collapse:separate;overflow:hidden;margin:0 0 14px;"">{rows}
+  </table>
+  <p style=""font-size:13px;line-height:1.5;color:#526475;margin:0;"">This login shows every child registered {(vpk ? "with us " : "")}on this number. Please do not forward this email.{(clinicPhone == "" ? "" : "<br>Clinic: " + E(clinicPhone))}</p>
+</div>";
+            return SendEmail(child.Email.Trim(), body, title, isHtml: true, sender: EmailSenderResolver.Resolve(child.Clinic?.Doctor, db));
         }
 
         private static string BuildLogoImgTag(string monogramImagePath, string contentRootPath)

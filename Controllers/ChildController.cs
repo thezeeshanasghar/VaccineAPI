@@ -2624,6 +2624,9 @@ namespace VaccineAPI.Controllers
                     emailDebugMessage = "EMAIL_DEBUG: " + e.GetType().Name + ": " + e.Message
                         + " | StackTrace: " + e.StackTrace;
                 }
+                childDTO.RecordUrl = c != null && AuthContext.Current != null
+                    ? LinkLoginToken.ChildPageUrl("vaccine", c.Id, LinkLoginToken.Generate(c.UserId, c.Id, LinkLoginSecret()))
+                    : null;
                 return new Response<ChildDTO>(true, emailDebugMessage, childDTO);
             }
         }
@@ -2681,6 +2684,8 @@ namespace VaccineAPI.Controllers
             childDTO.AgentId = agent.Id;
 
             var result = Post(childDTO);
+            // An agent must never receive the parent's sign-in link.
+            if (result.ResponseData != null) result.ResponseData.RecordUrl = null;
 
             if (result.IsSuccess)
             {

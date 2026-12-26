@@ -17,8 +17,7 @@ namespace VaccineAPI.Controllers
     }
 
     // Ready-made reminder texts for Vaccine.pk patients, so VacDoc and the native apps always send the same words.
-    // The text holds a parent's password and sign-in link: a staff token is required in EVERY Auth mode
-    // (CallerGuard and [Owns] let a caller with no token through while Auth:Mode is Log).
+    // The text holds a parent's password and sign-in link, so StaffGuard decides who may read it.
     [Route("api/[controller]")]
     [ApiController]
     public class AlertTextController : ControllerBase
@@ -38,13 +37,9 @@ namespace VaccineAPI.Controllers
         // Null when the caller may message this patient's parent, else the reason to show.
         private string? Refusal(Child? child)
         {
-            var id = AuthContext.Current;
-            if (id == null) return "Please sign out and sign in again.";
-            bool staff = id.Role == "DOCTOR" || id.Role == "PA" || id.Role == "MANAGER" || id.Role == "SUPERADMIN";
-            if (!staff || child == null || !CallerGuard.OwnsChild(_db, child.Id)) return "Not authorized for this patient.";
-            if (id.Role == "PA" && !_db.PaAccess.Any(a => a.PersonalAssistantId == id.PaId && a.ClinicId == child.ClinicId))
-                return "Not authorized for this clinic.";
-            if (!PatientBrand.IsVaccinePk(child.Clinic?.DoctorId)) return "This message is for Vaccine.pk patients only.";
+            var no = StaffGuard.Refusal(_db, child);
+            if (no != null) return no;
+            if (!PatientBrand.IsVaccinePk(child!.Clinic?.DoctorId)) return "This message is for Vaccine.pk patients only.";
             return null;
         }
 

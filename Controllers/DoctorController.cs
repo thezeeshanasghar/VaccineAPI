@@ -190,7 +190,7 @@ namespace VaccineAPI.Controllers
                 // doctorDB.SignatureImage = "";
                 doctorDB.UserId = userDB.Id;
                 // POST /api/doctor is anonymous: never trust privilege/billing fields from the body.
-                // Owner's defaults (2026-12-26): Invoice, Follow up, Chart, Cold chain and Clinic booking on;
+                // Owner's defaults (2026-12-26): Invoice, Follow up, Cold chain and Clinic booking on;
                 // every other permission, own website/email, SMS quota and SMTP start off.
                 doctorDB.Id = 0;
                 doctorDB.User = userDB;       // never a User or Clinics sent in the body
@@ -222,7 +222,7 @@ namespace VaccineAPI.Controllers
                 doctorDB.InvoiceNumber = null;
                 doctorDB.AllowInvoice = true;
                 doctorDB.AllowFollowUp = true;
-                doctorDB.AllowChart = true;
+                doctorDB.AllowChart = false; // no chart feature yet
                 doctorDB.AllowInventory = false;
                 _db.Doctors.Add(doctorDB);
                 _db.SaveChanges();

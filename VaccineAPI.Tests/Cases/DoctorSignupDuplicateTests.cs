@@ -121,6 +121,6 @@ public class DoctorSignupDuplicateTests
         var on = typeof(Doctor).GetProperties()
             .Where(p => p.Name.StartsWith("Allow") && p.PropertyType == typeof(bool) && (bool)p.GetValue(doctor)!)
             .Select(p => p.Name).OrderBy(n => n);
-        Assert.Equal(new[] { "AllowChart", "AllowClinicBooking", "AllowColdChain", "AllowFollowUp", "AllowInvoice" }, on);
+        Assert.Equal(new[] { "AllowClinicBooking", "AllowColdChain", "AllowFollowUp", "AllowInvoice" }, on);
     }
 }

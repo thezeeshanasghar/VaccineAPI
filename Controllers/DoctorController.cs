@@ -190,7 +190,8 @@ namespace VaccineAPI.Controllers
                 // doctorDB.SignatureImage = "";
                 doctorDB.UserId = userDB.Id;
                 // POST /api/doctor is anonymous: never trust privilege/billing fields from the body.
-                // Everything the owner grants (modules, own website/email, SMS quota, SMTP) starts off.
+                // Owner's defaults (2026-12-26): Invoice, Follow up, Chart, Cold chain and Clinic booking on;
+                // every other permission, own website/email, SMS quota and SMTP start off.
                 doctorDB.Id = 0;
                 doctorDB.User = userDB;       // never a User or Clinics sent in the body
                 doctorDB.Clinics = new HashSet<Clinic>();
@@ -202,10 +203,10 @@ namespace VaccineAPI.Controllers
                 doctorDB.AllowAdult = false;
                 doctorDB.AllowDevelopmentalAssessment = false;
                 doctorDB.AllowHomeBooking = false;
-                doctorDB.AllowClinicBooking = false;
+                doctorDB.AllowClinicBooking = true;
                 doctorDB.AllowAnalytics = false;
                 doctorDB.AllowAssistant = false;
-                doctorDB.AllowColdChain = false;
+                doctorDB.AllowColdChain = true;
                 doctorDB.AllowManager = false;
                 doctorDB.AllowOwnWebsite = false;
                 doctorDB.WebsiteUrl = null;
@@ -222,7 +223,7 @@ namespace VaccineAPI.Controllers
                 doctorDB.AllowInvoice = true;
                 doctorDB.AllowFollowUp = true;
                 doctorDB.AllowChart = true;
-                doctorDB.AllowInventory = true;
+                doctorDB.AllowInventory = false;
                 _db.Doctors.Add(doctorDB);
                 _db.SaveChanges();
                 doctorDTO.Id = doctorDB.Id;

@@ -98,4 +98,29 @@ public class DoctorSignupDuplicateTests
         Assert.False(r.IsSuccess);
         Assert.StartsWith("Both phone number and email are already in use.", r.Message);
     }
+
+    // Owner's defaults, 2026-12-26. Reads every Allow* flag, so a new permission must start off too,
+    // and the anonymous body must not be able to change any of them.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NewDoctor_StartsWithTheOwnersDefaultPermissions_WhateverTheBodySends(bool sent)
+    {
+        using var t = new TestDb();
+        var dto = NewSignup();
+        foreach (var p in typeof(DoctorDTO).GetProperties().Where(p => p.Name.StartsWith("Allow") && p.PropertyType == typeof(bool)))
+            p.SetValue(dto, sent);
+
+        using (var db = t.NewContext())
+        {
+            var r = new DoctorController(db, Mapper, null!).Post(dto);
+            Assert.True(r.IsSuccess, r.Message);
+        }
+        using var chk = t.NewContext();
+        var doctor = chk.Doctors.Single();
+        var on = typeof(Doctor).GetProperties()
+            .Where(p => p.Name.StartsWith("Allow") && p.PropertyType == typeof(bool) && (bool)p.GetValue(doctor)!)
+            .Select(p => p.Name).OrderBy(n => n);
+        Assert.Equal(new[] { "AllowChart", "AllowClinicBooking", "AllowColdChain", "AllowFollowUp", "AllowInvoice" }, on);
+    }
 }

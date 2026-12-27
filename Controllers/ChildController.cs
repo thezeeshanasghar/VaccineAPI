@@ -203,14 +203,15 @@ namespace VaccineAPI.Controllers
         // ChildId+DoseId (no date filter), silently resurfacing an old visit's fee.
         [Owns(OwnerKind.Child, "childId")]
         [HttpGet("consultation-fee-for-visit")]
-        public ActionResult<Response<decimal>> GetConsultationFeeForVisit([FromQuery] long childId, [FromQuery] string scheduleDate)
+        public ActionResult<Response<decimal>> GetConsultationFeeForVisit([FromQuery] long childId, [FromQuery] string scheduleDate, [FromQuery] long? invoiceSubmissionId = null)
         {
             if (!DateTime.TryParse(scheduleDate, out var date))
                 return Ok(new Response<decimal>(false, "Invalid date.", 0));
 
+            // Two visits given on one day have two invoices: with the visit's own invoice id the other one cannot answer.
             var submission = _db.InvoiceSubmissions
                 .Where(x => x.ChildId == childId
-                         && x.InvoiceDate.Date == date.Date
+                         && (invoiceSubmissionId > 0 ? x.Id == invoiceSubmissionId : x.InvoiceDate.Date == date.Date)
                          && x.InvoiceStatus != "Cancelled"
                          && x.InvoiceStatus != "UngiveReversal")
                 .OrderByDescending(x => x.Id)

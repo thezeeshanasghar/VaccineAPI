@@ -15,6 +15,13 @@ namespace VaccineAPI.ModelDTO
         public decimal ConsultationFee { get; set; }
     }
 
+    public class VoidInvoiceDTO
+    {
+        public long DoctorId { get; set; }
+        public long ChildId { get; set; }
+        public List<long> ScheduleIds { get; set; } = new();
+    }
+
     public class ScheduleAmountItem
     {
         public long Id { get; set; }

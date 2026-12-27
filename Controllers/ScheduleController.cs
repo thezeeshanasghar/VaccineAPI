@@ -2400,6 +2400,7 @@ namespace VaccineAPI.Controllers
                     scheduleDTO.GivenDate = schedule.GivenDate ?? default;
                     scheduleDTO.InvoiceDate = schedule.GivenDate;
                     scheduleDTO.IsDone = schedule.IsDone;
+                    scheduleDTO.InvoiceSubmissionId = schedule.InvoiceSubmissionId; // the invoice page must know whether THIS visit has an invoice
                     scheduleDTO.Validity = schedule.Validity ?? schedule.Dose.Vaccine.Validity;
                     scheduleDTOs.Add(scheduleDTO);
                 }
@@ -3428,6 +3429,21 @@ namespace VaccineAPI.Controllers
             }
         }
 
+        // Doctor only (INVOICE_FLOW_SPEC.md 4b). A new route, so a signed-in doctor is required even while the API is in Log mode.
+        [Owns(OwnerKind.Child, "ChildId")]
+        [Owns(OwnerKind.Doctor, "DoctorId")]
+        [HttpPut("void-invoice")]
+        public Response<object> VoidInvoice([FromBody] VoidInvoiceDTO dto)
+        {
+            var me = AuthContext.Current;
+            if (me == null || me.Role != "DOCTOR" || me.DoctorId != dto.DoctorId)
+                return new Response<object>(false, "Only the doctor can void an invoice. Sign in again if you are the doctor.", null);
+            var why = InvoiceRules.Void(_db, dto.DoctorId, dto.ChildId, dto.ScheduleIds ?? new List<long>());
+            if (why != null) return new Response<object>(false, why, null);
+            _db.SaveChanges();
+            return new Response<object>(true, "Invoice voided.", null);
+        }
+
         private Response<object> UpdateInvoiceCore(BulkInvoiceSubmitDTO dto)
         {
             // Reject an InvoiceDate implausibly ahead of now — a real invoice was found live in
@@ -3639,6 +3655,10 @@ namespace VaccineAPI.Controllers
                 if (dtoDoses.Select(x => x.Date.Date).Distinct().Count() > 1)
                     return new Response<object>(false,
                         "One invoice can cover only one vaccine group. Download a separate invoice for each group.", null);
+
+                // Charge fee by a PA or manager: only for doses given today (INVOICE_FLOW_SPEC.md 4a).
+                if (InvoiceRules.StaffFeeBlocked(dtoDoses, dto.PaId, dto.ManagerId, Pkt.Today()))
+                    return new Response<object>(false, InvoiceRules.FeePastDateMsg, null);
 
                 // First download — only carry over PaymentMode if the PA has actually recorded
                 // payment for one of these schedules. Schedule.PaymentMode defaults to "Cash"
@@ -3879,15 +3899,21 @@ namespace VaccineAPI.Controllers
         [Owns(OwnerKind.Child, "childId")]
         [Owns(OwnerKind.Doctor, "doctorId")]
         [HttpGet("invoice-status")]
-        public ActionResult GetInvoiceStatus([FromQuery] long childId, [FromQuery] long doctorId, [FromQuery] DateTime invoiceDate)
+        public ActionResult GetInvoiceStatus([FromQuery] long childId, [FromQuery] long doctorId, [FromQuery] DateTime invoiceDate, [FromQuery] long? invoiceSubmissionId = null)
         {
             // Same ±1 day window as update-bulk-invoice's existing-row lookup, to guard
             // against the same UTC/PKT offset that can shift InvoiceDate by a day between calls.
             var invoiceDateMin = invoiceDate.Date.AddDays(-1);
             var invoiceDateMax = invoiceDate.Date.AddDays(1);
-            var submission = _db.InvoiceSubmissions.FirstOrDefault(x =>
+            // With the visit's own invoice id the answer is for that visit, not for the day (two visits can be given on one
+            // day). A voided invoice never answers.
+            var submission = invoiceSubmissionId > 0
+                ? _db.InvoiceSubmissions.FirstOrDefault(x => x.Id == invoiceSubmissionId && x.ChildId == childId
+                                                             && x.DoctorId == doctorId && x.InvoiceStatus != "Cancelled")
+                : _db.InvoiceSubmissions.FirstOrDefault(x =>
                 x.ChildId == childId &&
                 x.DoctorId == doctorId &&
+                x.InvoiceStatus != "Cancelled" &&
                 x.InvoiceDate.Date >= invoiceDateMin &&
                 x.InvoiceDate.Date <= invoiceDateMax);
 

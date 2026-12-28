@@ -38,6 +38,46 @@ public class AuthTests
         Assert.False(AuthToken.TryValidate(old, Secret, out _, out _, out _, out _));
     }
 
+    [Theory]
+    [InlineData("DOCTOR", 365)]
+    [InlineData("PA", 365)]
+    [InlineData("MANAGER", 365)]
+    [InlineData("PARENT", 1825)]
+    [InlineData("SUPERADMIN", 60)]
+    [InlineData("AGENT", 60)]
+    [InlineData(null, 60)]
+    public void Token_LastsAsLongAsTheRoleAllows(string? role, int days)
+    {
+        Assert.Equal(days, AuthToken.DaysFor(role));
+        string Aged(int age) => AuthToken.Issue('U', 42, "s", Secret, DateTimeOffset.UtcNow.AddDays(-age), AuthToken.DaysFor(role));
+        Assert.True(AuthToken.TryValidate(Aged(days - 1), Secret, out _, out _, out _, out _));
+        Assert.False(AuthToken.TryValidate(Aged(days + 1), Secret, out _, out _, out _, out _));
+    }
+
+    // Configure runs once per API start, so calling it twice is a restart.
+    [Theory]
+    [InlineData("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", true)]
+    [InlineData("", false)]                                             // what production had: a new random key per start
+    [InlineData("CHANGE_ME_CHANGE_ME_CHANGE_ME_CHANGE_ME", false)]
+    public void Login_SurvivesARestart_OnlyWithAFixedKey(string key, bool survives)
+    {
+        var (mode, secret, env) = (AuthContext.Mode, AuthContext.Secret, Environment.GetEnvironmentVariable("AuthTokenSecret"));
+        try
+        {
+            Environment.SetEnvironmentVariable("AuthTokenSecret", key);   // how docker-compose passes it
+            var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build();
+            AuthContext.Configure(config);
+            string token = AuthContext.IssueForUser(new Models.User { Id = 42, UserType = "PA", SecurityStamp = "s" });
+            AuthContext.Configure(config);
+            Assert.Equal(survives, AuthToken.TryValidate(token, AuthContext.Secret, out _, out _, out _, out _));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AuthTokenSecret", env);
+            AuthContext.Mode = mode; AuthContext.Secret = secret;
+        }
+    }
+
     [Fact]
     public void Token_StampTagChangesWhenStampChanges()
     {
@@ -224,6 +264,70 @@ public class AuthMiddlewareTests
         AuthDirectory.Forget('U', user.Id);
         var revoked = await Call(db, "GET", "/api/supplier", token, "Enforce");
         Assert.Equal(401, revoked.status);
+    }
+
+    // Opening the app renews the login: the reply carries a new token with the role's full life.
+    [Theory]
+    [InlineData("PARENT", 1000, 1800)]
+    [InlineData("PARENT", 3, 0)]            // still fresh: nothing to renew
+    public async Task Use_RenewsTheLogin(string role, int ageDays, int validAfterDays)
+    {
+        using var w = new StockWorld();
+        using var db = w.NewContext();
+        var user = new Models.User { MobileNumber = "3001112224", Password = "x", UserType = role, CountryCode = "92" };
+        db.Users.Add(user); db.SaveChanges();
+        string? fresh = await Renewed(db, user.Id, AuthToken.Issue('U', user.Id, user.SecurityStamp, Secret,
+            DateTimeOffset.UtcNow.AddDays(-ageDays), AuthToken.DaysFor(role)));
+        if (validAfterDays == 0) { Assert.Null(fresh); return; }
+        Assert.True(ExpiresInDays(fresh!) > validAfterDays);
+
+        // A changed password still ends it, however long it had left.
+        user.SecurityStamp = Guid.NewGuid().ToString(); db.SaveChanges();
+        AuthDirectory.Forget('U', user.Id);
+        var revoked = await Call(db, "GET", "/api/child/user/" + user.Id, fresh, "Log");
+        Assert.Null(revoked.identity);
+        AuthDirectory.Forget('U', user.Id);
+    }
+
+    [Fact]
+    public async Task Use_RenewsADoctorsLoginForAYear()
+    {
+        using var w = new StockWorld();
+        using var db = w.NewContext();
+        var user = db.Users.Find(db.Doctors.Find(w.DoctorId)!.UserId)!;
+        string? fresh = await Renewed(db, user.Id, AuthToken.Issue('U', user.Id, user.SecurityStamp, Secret,
+            DateTimeOffset.UtcNow.AddDays(-300), AuthToken.StaffDays));
+        Assert.InRange(ExpiresInDays(fresh!), 364, 365);
+    }
+
+    private static double ExpiresInDays(string token)
+    {
+        string p = token.Split('.')[0].Replace('-', '+').Replace('_', '/');
+        string payload = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(p.PadRight((p.Length + 3) / 4 * 4, '=')));
+        return (DateTimeOffset.FromUnixTimeSeconds(long.Parse(payload.Split(':')[3])) - DateTimeOffset.UtcNow).TotalDays;
+    }
+
+    private static async Task<string?> Renewed(Models.Context db, long userId, string token)
+    {
+        var (mode, secret) = (AuthContext.Mode, AuthContext.Secret);
+        AuthContext.Mode = "Log"; AuthContext.Secret = Secret;
+        try
+        {
+            var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+            services.AddSingleton(db);
+            var ctx = new DefaultHttpContext { RequestServices = services.BuildServiceProvider() };
+            ctx.Request.Method = "GET";
+            ctx.Request.Path = "/api/child/user/1";
+            ctx.Request.Headers["Authorization"] = "Bearer " + token;
+            AuthDirectory.Forget('U', userId);
+            await new AuthMiddleware(_ => Task.CompletedTask).Invoke(ctx);
+            return ctx.Response.Headers.TryGetValue("X-Auth-Token", out var v) ? v.ToString() : null;
+        }
+        finally
+        {
+            AuthDirectory.Forget('U', userId);   // every test has its own database, so ids repeat; the cache is shared
+            AuthContext.Mode = mode; AuthContext.Secret = secret;
+        }
     }
 
     [Fact]

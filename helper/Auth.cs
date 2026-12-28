@@ -74,7 +74,7 @@ namespace VaccineAPI
         }
 
         // Issues the token a login response hands to the app.
-        public static string IssueForUser(User u) => AuthToken.Issue('U', u.Id, u.SecurityStamp, Secret);
+        public static string IssueForUser(User u) => AuthToken.Issue('U', u.Id, u.SecurityStamp, Secret, validDays: AuthToken.DaysFor(u.UserType));
         public static string IssueForAgent(Agent a) => AuthToken.Issue('A', a.Id, a.Password, Secret);
     }
 
@@ -165,7 +165,8 @@ namespace VaccineAPI
                     {
                         string fresh = kind == 'A'
                             ? AuthToken.Issue('A', id, db.Agents.AsNoTracking().Where(a => a.Id == id).Select(a => a.Password).FirstOrDefault(), AuthContext.Secret)
-                            : AuthToken.Issue('U', id, db.Users.AsNoTracking().Where(u => u.Id == id).Select(u => u.SecurityStamp).FirstOrDefault(), AuthContext.Secret);
+                            : AuthToken.Issue('U', id, db.Users.AsNoTracking().Where(u => u.Id == id).Select(u => u.SecurityStamp).FirstOrDefault(), AuthContext.Secret,
+                                validDays: AuthToken.DaysFor(identity.Role));
                         ctx.Response.Headers["X-Auth-Token"] = fresh;
                     }
                 }

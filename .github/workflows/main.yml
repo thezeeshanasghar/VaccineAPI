@@ -88,6 +88,7 @@ jobs:
           "cd VaccineAPI && \
           git fetch origin staging && \
           git reset --hard origin/staging && \
+          sh login_key.sh ensure && \
           docker-compose build --no-cache && \
           docker-compose down && \
           docker-compose up -d"
@@ -95,7 +96,7 @@ jobs:
       - name: Verify Deployment
         run: |
           ssh -o StrictHostKeyChecking=accept-new -i ~/.ssh/ec2_key.pem ec2-user@${{ secrets.EC2_HOST }} \
-          "docker ps | grep vaccineapi-api"
+          "docker ps | grep vaccineapi-api && cd VaccineAPI && sh login_key.sh check"
 
       - name: Prune Docker
         run: |

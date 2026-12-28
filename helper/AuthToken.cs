@@ -16,14 +16,26 @@ namespace VaccineAPI
     //            without the token ever carrying the stamp itself.
     public static class AuthToken
     {
+        // How long a login lasts with no use at all (owner, 2026-12-28: the apps must not sign people out).
+        // Every use renews it, see RefreshAfterDays. Staff use the app daily; a parent may stay away
+        // for years between boosters. Super admin and agents keep the shorter life.
+        public const int StaffDays = 365;
+        public const int ParentDays = 5 * 365;
         public const int ValidDays = 60;
         // Past this age the API hands back a fresh token in the X-Auth-Token header.
-        public const int RefreshAfterDays = 30;
+        public const int RefreshAfterDays = 7;
 
-        public static string Issue(char kind, long id, string stampSource, string secret, DateTimeOffset? now = null)
+        public static int DaysFor(string? role) => (role ?? "").ToUpperInvariant() switch
+        {
+            "DOCTOR" or "PA" or "MANAGER" => StaffDays,
+            "PARENT" => ParentDays,
+            _ => ValidDays
+        };
+
+        public static string Issue(char kind, long id, string stampSource, string secret, DateTimeOffset? now = null, int validDays = ValidDays)
         {
             var t = now ?? DateTimeOffset.UtcNow;
-            string payload = kind + ":" + id + ":" + t.ToUnixTimeSeconds() + ":" + t.AddDays(ValidDays).ToUnixTimeSeconds() + ":" + StampTag(stampSource);
+            string payload = kind + ":" + id + ":" + t.ToUnixTimeSeconds() + ":" + t.AddDays(validDays).ToUnixTimeSeconds() + ":" + StampTag(stampSource);
             string payloadB64 = UrlSafe(Encoding.UTF8.GetBytes(payload));
             return payloadB64 + "." + UrlSafe(Sign(payloadB64, secret));
         }

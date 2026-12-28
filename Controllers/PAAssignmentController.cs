@@ -28,14 +28,8 @@ namespace VaccineAPI.Controllers
             _config = config;
         }
 
-        // Same resolution order as UserController.LinkLoginSecret() — one shared config
-        // key/env var for every magic-link token type in the app.
-        private string LinkLoginSecret()
-        {
-            return _config["LinkLogin:Secret"]
-                ?? Environment.GetEnvironmentVariable("LinkLoginSecret")
-                ?? "";
-        }
+        // One shared key for every magic-link token type in the app.
+        private string LinkLoginSecret() => SigningKeys.Link(_config);
 
         // Verifies the caller is who they claim to be: userId/securityStamp must match a real
         // User row, and that row's SecurityStamp must equal the one issued at login (login and

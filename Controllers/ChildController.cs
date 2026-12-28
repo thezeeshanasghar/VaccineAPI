@@ -37,12 +37,7 @@ namespace VaccineAPI.Controllers
         }
 
         // Secret used to sign parent magic-link tokens. Mirrors ScheduleController/UserController.
-        private string LinkLoginSecret()
-        {
-            return _config["LinkLogin:Secret"]
-                ?? System.Environment.GetEnvironmentVariable("LinkLoginSecret")
-                ?? "";
-        }
+        private string LinkLoginSecret() => SigningKeys.Link(_config);
 
         [Owns(OwnerKind.Child, "id")]
         [HttpPut("{id:long}/toggle-active")]

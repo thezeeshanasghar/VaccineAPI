@@ -78,6 +78,50 @@ public class AuthTests
         }
     }
 
+    // ---- one-tap link key ----
+
+    [Theory]
+    [InlineData("CHANGE_ME_CHANGE_ME_CHANGE_ME_CHANGE_ME", null)]   // the placeholder this public repository held
+    [InlineData("", null)]
+    [InlineData("short", null)]
+    [InlineData(null, null)]
+    [InlineData(null, "")]
+    public void LinkKey_NeverSignsWithAPlaceholderOrEmptyKey(string? inConfig, string? inEnv)
+    {
+        string key = LinkKeyFor(inConfig, inEnv);
+        Assert.True(SigningKeys.IsGood(key));
+        foreach (var known in new[] { inConfig ?? "", inEnv ?? "", "" })
+        {
+            Assert.False(LinkLoginToken.Validate(LinkLoginToken.Generate(5, 6, known), key, out _, out _));
+            Assert.False(PaAssignmentLinkToken.Validate(PaAssignmentLinkToken.Generate(5, 6, known), key, out _, out _));
+        }
+        Assert.Equal(key, LinkKeyFor(inConfig, inEnv));   // the same all through one run, or no link would ever work
+    }
+
+    [Fact]
+    public void LinkKey_ComesFromTheServersEnvironment()
+    {
+        const string real = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        Assert.Equal(real, LinkKeyFor(null, real));
+        Assert.True(LinkLoginToken.Validate(LinkLoginToken.Generate(5, 6, real), LinkKeyFor(null, real), out var user, out var child));
+        Assert.Equal((5L, 6L), (user, child));
+    }
+
+    private static string LinkKeyFor(string? inConfig, string? inEnv)
+    {
+        string? saved = Environment.GetEnvironmentVariable("LinkLoginSecret");
+        try
+        {
+            Environment.SetEnvironmentVariable("LinkLoginSecret", inEnv);
+            var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder();
+            if (inConfig != null)
+                Microsoft.Extensions.Configuration.MemoryConfigurationBuilderExtensions.AddInMemoryCollection(config,
+                    new Dictionary<string, string?> { ["LinkLogin:Secret"] = inConfig });
+            return SigningKeys.Link(config.Build());
+        }
+        finally { Environment.SetEnvironmentVariable("LinkLoginSecret", saved); }
+    }
+
     [Fact]
     public void Token_StampTagChangesWhenStampChanges()
     {

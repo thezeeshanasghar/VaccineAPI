@@ -32,7 +32,7 @@ namespace VaccineAPI.Controllers
         }
 
         private string LinkLoginSecret() =>
-            _config["LinkLogin:Secret"] ?? Environment.GetEnvironmentVariable("LinkLoginSecret") ?? "";
+            SigningKeys.Link(_config);
 
         // Null when the caller may message this patient's parent, else the reason to show.
         private string? Refusal(Child? child)

@@ -96,7 +96,7 @@ public class AlertTextTests
         try
         {
             using var db = w.Db.NewContext();
-            var cfg = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["LinkLogin:Secret"] = "test-secret" }).Build();
+            var cfg = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["LinkLogin:Secret"] = "test-secret-test-secret-test-secret-1234" }).Build();
             var c = new AlertTextController(db, cfg);
             return followUp ? c.FollowUp(w.FollowUpId) : c.Vaccine(w.ChildId, new DateTime(2099, 2, 14));
         }
@@ -145,7 +145,7 @@ public class AlertTextTests
         Assert.Contains("free Vaccine.pk app", r.ResponseData.WhatsApp);
         Assert.Contains(followUp ? "follow-up visit is on 14 Feb 2099" : "Influenza vaccine is due on 14 Feb 2099", r.ResponseData.WhatsApp);
         var token = Uri.UnescapeDataString(r.ResponseData.WhatsApp.Split("?t=")[1].Split('\n')[0]);
-        Assert.True(LinkLoginToken.Validate(token, "test-secret", out var uid, out var cid));
+        Assert.True(LinkLoginToken.Validate(token, "test-secret-test-secret-test-secret-1234", out var uid, out var cid));
         Assert.Equal((w.ParentId, w.ChildId), (uid, cid));
     }
 

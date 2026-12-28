@@ -17,6 +17,7 @@ services:
       - Push__ServiceAccountPath=/app/push/firebase.json
       - ASPNETCORE_ENVIRONMENT=Development
       - AuthTokenSecret=${AUTH_TOKEN_SECRET:-}
+      - LinkLoginSecret=${LINK_LOGIN_SECRET:-}
       - AuthMode=${AUTH_MODE:-Log}
       - ASPNETCORE_URLS=https://0.0.0.0:443
       - ASPNETCORE_HTTPS_PORT=443

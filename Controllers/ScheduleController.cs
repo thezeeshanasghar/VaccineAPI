@@ -40,15 +40,8 @@ namespace VaccineAPI.Controllers
             _config = config;
         }
 
-        // Secret used to sign parent magic-link tokens. Comes from
-        // appsettings ("LinkLogin:Secret") with an env-var fallback, mirroring
-        // how DefaultConnection is resolved in Program.cs.
-        private string LinkLoginSecret()
-        {
-            return _config["LinkLogin:Secret"]
-                ?? Environment.GetEnvironmentVariable("LinkLoginSecret")
-                ?? "";
-        }
+        // Secret used to sign parent magic-link tokens.
+        private string LinkLoginSecret() => SigningKeys.Link(_config);
 
         // Same mechanism as PAAssignmentController.VerifyCaller — userId/securityStamp must
         // match a real User row's currently-issued SecurityStamp. Applied here to the

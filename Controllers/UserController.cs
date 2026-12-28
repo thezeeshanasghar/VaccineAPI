@@ -25,12 +25,7 @@ namespace VaccineAPI.Controllers
             _config = config;
         }
 
-        private string LinkLoginSecret()
-        {
-            return _config["LinkLogin:Secret"]
-                ?? Environment.GetEnvironmentVariable("LinkLoginSecret")
-                ?? "";
-        }
+        private string LinkLoginSecret() => SigningKeys.Link(_config);
 
         // The raw user table (passwords, stamps) is for the super admin only; no app screen reads it.
         [HttpGet]

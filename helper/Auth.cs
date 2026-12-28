@@ -62,7 +62,7 @@ namespace VaccineAPI
             Mode = config["Auth:Mode"] ?? Environment.GetEnvironmentVariable("AuthMode") ?? "Log";
 
             string? s = config["Auth:TokenSecret"] ?? Environment.GetEnvironmentVariable("AuthTokenSecret");
-            if (string.IsNullOrWhiteSpace(s) || s.Length < 32 || s.Contains("CHANGE_ME", StringComparison.OrdinalIgnoreCase))
+            if (!SigningKeys.IsGood(s))
             {
                 // Never sign with a known or empty key. A random per-process key keeps the API safe,
                 // but every restart signs everyone out until a real secret is configured.

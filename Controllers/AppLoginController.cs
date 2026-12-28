@@ -50,7 +50,7 @@ namespace VaccineAPI.Controllers
         }
 
         private string NewToken(Child child) => LinkLoginToken.Generate(child.UserId, child.Id,
-            _config["LinkLogin:Secret"] ?? Environment.GetEnvironmentVariable("LinkLoginSecret") ?? "");
+            SigningKeys.Link(_config));
 
         // The stamps are extra: a missing table (SQL not run yet) must never stop the login going out.
         private DateTime? LastSent(long childId, string channel)

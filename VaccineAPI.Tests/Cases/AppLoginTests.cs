@@ -73,7 +73,7 @@ public class AppLoginTests
     }
 
     static readonly IConfiguration Cfg = new ConfigurationBuilder()
-        .AddInMemoryCollection(new Dictionary<string, string?> { ["LinkLogin:Secret"] = "test-secret" }).Build();
+        .AddInMemoryCollection(new Dictionary<string, string?> { ["LinkLogin:Secret"] = "test-secret-test-secret-test-secret-1234" }).Build();
 
     static T As<T>(World w, AuthIdentity? id, Func<Context, T> run)
     {
@@ -132,7 +132,7 @@ public class AppLoginTests
         Assert.Equal(("92", "3005550123", "parent@example.com"), (r.ResponseData!.CountryCode, r.ResponseData.MobileNumber, r.ResponseData.Email));
         Assert.Equal(hasApp, r.ResponseData.WhatsApp.Contains("Vaccine.pk"));
         var token = Uri.UnescapeDataString(r.ResponseData.WhatsApp.Split("?t=")[1].Split('\n')[0]);
-        Assert.True(LinkLoginToken.Validate(token, "test-secret", out var uid, out var cid));
+        Assert.True(LinkLoginToken.Validate(token, "test-secret-test-secret-test-secret-1234", out var uid, out var cid));
         Assert.Equal((w.ParentId, w.ChildId), (uid, cid));
         Assert.Null(r.ResponseData.WhatsAppOpenedAt);
         Assert.Equal("Ali Raza", r.ResponseData.Name);

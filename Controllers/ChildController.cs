@@ -3147,7 +3147,10 @@ namespace VaccineAPI.Controllers
             var invoice = _db.Invoices
                 .FirstOrDefault(i => i.ChildId == childId && doseIds.Contains(i.DoseId) && i.IsVoided == false);
 
-            if (invoice != null && invoice.ParentDownloadedAt == null)
+            // Only the parent's own download counts: the clinic's re-download uses this route too. A caller without
+            // a valid token still counts, because a parent whose token has died is served here while Auth is in Log mode.
+            var role = AuthContext.Current?.Role;
+            if (invoice != null && invoice.ParentDownloadedAt == null && (role == null || role == "PARENT"))
             {
                 invoice.ParentDownloadedAt = DateTime.UtcNow;
                 _db.Entry(invoice).State = EntityState.Modified;
@@ -3186,17 +3189,23 @@ namespace VaccineAPI.Controllers
 
             var bytes = System.IO.File.ReadAllBytes(fullPath);
             var child = _db.Childs.Find(invoice.ChildId);
-            var fileName = $"{FileNamePart(child?.Name, "Invoice")}_Invoice.pdf";
-            return File(bytes, "application/pdf", fileName);
+            return File(bytes, "application/pdf", InvoiceFileName(child?.Name, invoice.InvoiceId));
         }
+
+        // One name for the same invoice wherever it is downloaded: Patient_Name_Invoice_26004857.pdf
+        private static string InvoiceFileName(string childName, string invoiceNumber) =>
+            $"{FileNamePart(childName)}_Invoice_{invoiceNumber}.pdf";
 
         private string GenerateSequentialInvoiceNumber()
         {
             var yearPrefix = DateTime.UtcNow.Year.ToString().Substring(2);
+            // Read the numbers only, never the rows: loaded rows stay tracked, and every later SaveChanges of the
+            // same request re-checks all of them (it made issuing one invoice take seconds).
             var validInvoiceNumbers = _db.Invoices
-                .AsEnumerable()
+                .Where(i => i.InvoiceId.StartsWith(yearPrefix))
                 .Select(i => i.InvoiceId)
-                .Where(id => !string.IsNullOrEmpty(id) && id.StartsWith(yearPrefix) && long.TryParse(id.Substring(2), out _))
+                .ToList()
+                .Where(id => long.TryParse(id.Substring(2), out _))
                 .Select(id => long.Parse(id.Substring(2)))
                 .ToList();
             var next = validInvoiceNumbers.Any() ? validInvoiceNumbers.Max() + 1 : 1;
@@ -3209,7 +3218,7 @@ namespace VaccineAPI.Controllers
         [HttpGet("{Id}/{ScheduleDate}/{InvoiceDate}/{ConsultationFee}/Issue-Invoice-PDF")]
         public IActionResult DownloadInvoicePDFUpdated(int Id, DateTime ScheduleDate, DateTime InvoiceDate, int ConsultationFee)
         {
-            var output = CreateInvoiceCell(Id, ScheduleDate, InvoiceDate, ConsultationFee);
+            var output = CreateInvoiceCell(Id, ScheduleDate, InvoiceDate, ConsultationFee, out var invoiceNumber);
             if (output == null)
             {
                 return NotFound(new { message = "Child not found." });
@@ -3226,8 +3235,7 @@ namespace VaccineAPI.Controllers
                 return NotFound(new { message = "Child not found." });
             }
 
-            var fileName = $"{FileNamePart(dbChild.Name)}_Invoice_{Pkt.NowWall().Date:MMMM-dd-yyyy}.pdf";
-            return File(output.ToArray(), "application/pdf", fileName);
+            return File(output.ToArray(), "application/pdf", InvoiceFileName(dbChild.Name, invoiceNumber));
         }
 
         [HttpGet("{Id}/{ScheduleDate}/{InvoiceDate}/{ConsultationFee}/Verification-Invoice-PDF")]
@@ -3252,14 +3260,26 @@ namespace VaccineAPI.Controllers
             if (!System.IO.File.Exists(fullPath))
                 return NotFound(new { message = "Invoice file missing on server." });
 
-            var fileName = $"{FileNamePart(dbChild.Name)}_Invoice_{invoice.InvoiceId}.pdf";
+            var fileName = InvoiceFileName(dbChild.Name, invoice.InvoiceId);
             Response.Headers.Add("X-Frame-Options", "ALLOWALL");
             Response.Headers.Add("Content-Disposition", $"inline; filename={fileName}");
             return File(System.IO.File.ReadAllBytes(fullPath), "application/pdf");
         }
 
-        private MemoryStream CreateInvoiceCell(int Id, DateTime ScheduleDate, DateTime InvoiceDate, int ConsultationFee)
+        // One invoice at a time, from reading the last number until the new one is saved. Without it, two people issuing
+        // together got the same number, and the second PDF replaced the first (Resources/Invoices/{number}.pdf), so one
+        // family could open another family's invoice. The API runs as a single process, so a lock in memory is enough.
+        private static readonly object InvoiceIssueLock = new object();
+
+        private MemoryStream CreateInvoiceCell(int Id, DateTime ScheduleDate, DateTime InvoiceDate, int ConsultationFee, out string invoiceNumber)
         {
+            lock (InvoiceIssueLock)
+                return CreateInvoiceCellCore(Id, ScheduleDate, InvoiceDate, ConsultationFee, out invoiceNumber);
+        }
+
+        private MemoryStream CreateInvoiceCellCore(int Id, DateTime ScheduleDate, DateTime InvoiceDate, int ConsultationFee, out string invoiceNumber)
+        {
+            invoiceNumber = null;
             int amount = 0;
             int count = 0;
             int consultaionFee = ConsultationFee;
@@ -3302,7 +3322,7 @@ namespace VaccineAPI.Controllers
             {
                 throw new Exception("Dose ID not found for generating invoice number.");
             }
-            string invoiceNumber = GenerateSequentialInvoiceNumber();
+            invoiceNumber = GenerateSequentialInvoiceNumber();
 
             // Table 1 for description above amounts table
             PdfPTable upperTable = new PdfPTable(2);
@@ -3672,7 +3692,7 @@ namespace VaccineAPI.Controllers
         {
             // This is the signed-in step that issues the invoice (number, row, saved PDF). The public iframe below
             // only reads what was saved, so an anonymous request can never issue or void an invoice.
-            var issued = CreateInvoiceCell(Id, ScheduleDate, InvoiceDate, ConsultationFee);
+            var issued = CreateInvoiceCell(Id, ScheduleDate, InvoiceDate, ConsultationFee, out _);
             if (issued == null) return NotFound(new { message = "Child not found." });
             FinancialAudit.Stamp(_db, "InvoiceIssue", childId: Id, detail: new { scheduleDate = ScheduleDate, consultationFee = ConsultationFee });
             _db.SaveChanges();

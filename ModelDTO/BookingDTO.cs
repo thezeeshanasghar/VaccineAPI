@@ -46,6 +46,11 @@ namespace VaccineAPI.ModelDTO
         public string Comments { get; set; } = "";
         public string DoctorComment { get; set; } = "";
         public DateTime CreatedAt { get; set; }
+        // The PA who holds this booking's visit, and when it is ("yyyy-MM-dd", "HH:mm"). Blank when nobody does.
+        // Filled only on the clinic's own lists.
+        public string PaName { get; set; } = "";
+        public string PaVisitDate { get; set; } = "";
+        public string PaVisitTime { get; set; } = "";
     }
 
     public class BookingActionDTO

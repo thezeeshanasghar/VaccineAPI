@@ -234,6 +234,7 @@ namespace VaccineAPI.Controllers
                     .FirstOrDefaultAsync();
                 var clinicNames = new Dictionary<long, string> { { clinicId, clinicName ?? "" } };
                 var dtos = bookings.Select(b => MapBookingToDTO(b, clinicNames)).ToList();
+                await AttachPa(dtos);
                 return new Response<IEnumerable<BookingDTO>>(true, null, dtos);
             }
             catch (Exception ex)
@@ -265,6 +266,7 @@ namespace VaccineAPI.Controllers
                     .Where(c => c.DoctorId == doctorId)
                     .ToDictionaryAsync(c => c.Id, c => c.Name);
                 var dtos = bookings.Select(b => MapBookingToDTO(b, clinicNames)).ToList();
+                await AttachPa(dtos);
                 return new Response<IEnumerable<BookingDTO>>(true, null, dtos);
             }
             catch (Exception ex)
@@ -464,10 +466,21 @@ namespace VaccineAPI.Controllers
                 }
 
                 var wasPending = booking.Status == "Pending";
+                var wasCancelled = booking.Status == "Cancelled";
                 booking.Status = status;
                 booking.DoctorComment = actionDTO.DoctorComment;
                 booking.UpdatedAt = DateTime.UtcNow;
                 if (wasPending) { await VaccineAPI.Services.BookingTwins.DismissPendingTwins(_db, booking); }
+                // A cancelled booking takes its PA visit with it, unless vaccines or payment are already recorded
+                // (PA_ASSIGN_FIXES_SPEC.md R3).
+                List<string> calledOff = new List<string>(), stillWith = new List<string>();
+                if (status == "Cancelled" && !wasCancelled)   // a double tap must not tell the PA twice
+                {
+                    var caller = AuthContext.Current;
+                    var byPa = caller?.Role == "PA" && caller.PaId > 0;
+                    (calledOff, stillWith) = await VaccineAPI.Services.VisitFollowThrough.BookingCancelled(_db, booking,
+                        byPa ? "PA" : "DOCTOR", byPa ? Convert.ToInt64(caller!.PaId) : booking.DoctorId);
+                }
                 await _db.SaveChangesAsync();
 
                 _db.Notifications.Add(new Notification
@@ -486,11 +499,35 @@ namespace VaccineAPI.Controllers
                 await _db.SaveChangesAsync();
 
                 var dto = MapBookingToDTO(booking);
-                return new Response<BookingDTO>(true, "Booking " + status.ToLower() + ".", dto);
+                return new Response<BookingDTO>(true, "Booking " + status.ToLower() + "."
+                    + (calledOff.Count == 0 ? "" : " " + string.Join(", ", calledOff) + "'s visit is cancelled too.")
+                    + (stillWith.Count == 0 ? "" : " " + string.Join(", ", stillWith)
+                        + " still has this visit because vaccines or payment are already recorded. Reverse or reassign it in PA Assignment Tracking."), dto);
             }
             catch (Exception ex)
             {
                 return new Response<BookingDTO>(false, $"An error occurred: {ex.Message}", null);
+            }
+        }
+
+        // Who holds each booking's visit now, for the clinic's booking lists.
+        private async Task AttachPa(List<BookingDTO> dtos)
+        {
+            var ids = dtos.Where(d => d.Type == "HomeBooked" && d.Status != "Cancelled").Select(d => (long?)d.Id).ToList();
+            if (ids.Count == 0) return;
+            var visits = await _db.PAAssignments.AsNoTracking()
+                .Where(a => ids.Contains(a.BookingId) && !a.IsCancelled)
+                .Select(a => new { a.Id, a.BookingId, a.PersonalAssistantId, a.TargetDate, a.WindowStart }).ToListAsync();
+            var paIds = visits.Select(v => v.PersonalAssistantId).Distinct().ToList();
+            var names = await _db.PersonalAssistant.AsNoTracking().Where(p => paIds.Contains(p.Id))
+                .Select(p => new { p.Id, p.Name }).ToDictionaryAsync(p => p.Id, p => p.Name);
+            foreach (var d in dtos)
+            {
+                var v = visits.Where(x => x.BookingId == d.Id).OrderByDescending(x => x.Id).FirstOrDefault();
+                if (v == null) continue;
+                d.PaName = names.TryGetValue(v.PersonalAssistantId, out var n) ? n ?? "" : "";
+                d.PaVisitDate = v.TargetDate.HasValue ? v.TargetDate.Value.ToString("yyyy-MM-dd") : "";
+                d.PaVisitTime = VaccineAPI.Services.VisitStatus.FormatHm(v.WindowStart) ?? "";
             }
         }
 

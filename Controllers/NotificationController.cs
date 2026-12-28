@@ -125,6 +125,10 @@ namespace VaccineAPI.Controllers
             var refusals = await _db.VaccineRefusals.AsNoTracking()
                 .Where(r => r.DoctorId == doctorId && childIds.Contains(r.ChildId))
                 .ToListAsync();
+            // A report left Pending on an assignment that has ended is not waiting for the doctor any more.
+            var waitingAsgIds = refusals.Where(r => r.Status == "Pending").Select(r => r.AssignmentId).Distinct().ToList();
+            var openAsgIds = waitingAsgIds.Count == 0 ? new List<long>()
+                : await _db.PAAssignments.Where(a => waitingAsgIds.Contains(a.Id) && !a.IsCancelled).Select(a => a.Id).ToListAsync();
 
             foreach (var n in refusalNotifs)
             {
@@ -134,7 +138,8 @@ namespace VaccineAPI.Controllers
                     .OrderBy(r => Math.Abs((r.RequestedAt - n.CreatedAt).TotalSeconds))
                     .FirstOrDefault();
                 if (match == null) continue;
-                n.RefusalStatus = match.Status;
+                n.RefusalStatus = match.Status == "Pending" && !openAsgIds.Contains(match.AssignmentId)
+                    ? VaccineAPI.Services.VisitFollowThrough.RefusalClosed : match.Status;
                 n.RefusalResolvedAt = match.ResolvedAt;
             }
         }

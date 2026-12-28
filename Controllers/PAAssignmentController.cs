@@ -233,6 +233,10 @@ namespace VaccineAPI.Controllers
                     BookingId     = a.BookingId,
                     ParentComment = booking?.Comments ?? "",
                     DoctorComment = booking?.DoctorComment ?? "",
+                    // Where the PA has to go: what the parent typed on the home booking.
+                    BookingAddress  = booking?.Address ?? "",
+                    BookingCity     = booking?.City ?? "",
+                    BookingLocation = booking?.Location ?? "",
                     Schedules     = schedules
                 };
             }).ToList();
@@ -637,6 +641,14 @@ namespace VaccineAPI.Controllers
             VaccineAPI.Services.AssignmentAudit.Add(_db, "Cancelled", assignment, dto.CallerType == "PA" ? "PA" : "DOCTOR", dto.CallerId,
                 "Assignment cancelled (task only)", dto.Reason);
 
+            // The refusal report closes, the linked home booking waits for the doctor again, and the PA and the
+            // parent are told (PA_ASSIGN_FIXES_SPEC.md R1, R4).
+            var cancelledByPa = dto.CallerType == "PA";
+            await VaccineAPI.Services.VisitFollowThrough.CloseRefusals(_db, assignment, VaccineAPI.Services.VisitFollowThrough.RefusalClosed,
+                cancelledByPa ? "PA" : "DOCTOR", dto.CallerId, "Refusal report closed: the assignment was cancelled");
+            var bookingReopened = await VaccineAPI.Services.VisitFollowThrough.ReopenBooking(_db, assignment, Pkt.Today());
+            await VaccineAPI.Services.VisitFollowThrough.TellAssignmentCancelled(_db, assignment, cancelledByPa, bookingReopened, Pkt.Today());
+
             try { await _db.SaveChangesAsync(); }
             catch (Exception ex)
             {
@@ -669,7 +681,7 @@ namespace VaccineAPI.Controllers
                 }
             }
 
-            return Ok(new { IsSuccess = true });
+            return Ok(new { IsSuccess = true, BookingReopened = bookingReopened });
         }
 
         // PATCH /api/PAAssignment/{id}/pa-move
@@ -706,6 +718,8 @@ namespace VaccineAPI.Controllers
             // day (time TBD, area kept), so the stop order recomputes.
             var timeCleared = a.IsScheduledVisit && a.WindowStart.HasValue;
             if (timeCleared) a.WindowStart = null;
+            await VaccineAPI.Services.VisitFollowThrough.CloseRefusals(_db, a, VaccineAPI.Services.VisitFollowThrough.RefusalMoved,
+                "PA", a.PersonalAssistantId, "Refusal report closed: the visit moved to another day");
 
             VaccineAPI.Services.AssignmentAudit.Add(_db, "VisitMovedByPa", a, "PA", a.PersonalAssistantId,
                 "Visit moved " + (oldDate.HasValue ? "from " + oldDate.Value.ToString("dd MMM yyyy") + " " : "")
@@ -804,7 +818,7 @@ namespace VaccineAPI.Controllers
                 ChildId       = assignment.ChildId,
                 ClinicId      = assignment.ClinicId,
                 Title         = $"Refused at home: {notifChild?.Name ?? "a patient"}",
-                Message       = $"{notifPa?.Name ?? "Your PA"} reports the family refused. Tap to approve or reject."
+                Message       = $"{notifPa?.Name ?? "Your PA"} reports the family refused. Tap to reverse or reassign the visit."
                                 + (priorRefusals > 0 ? $" Refused before: {priorRefusals} time{(priorRefusals > 1 ? "s" : "")}." : "")
                                 + (string.IsNullOrWhiteSpace(dto.Reason) ? "" : $" Reason: {dto.Reason}"),
                 IsRead        = false,
@@ -830,7 +844,7 @@ namespace VaccineAPI.Controllers
                 var refusalSender = EmailSenderResolver.Resolve(doctor, _db);
                 _ = Task.Run(() => UserEmail.SendEmail(
                     doctor.Email,
-                    $"The family of {childNameStr} refused the vaccination at home (reported by {paNameStr}). Reason: {reasonStr}. Approve in the VacDoc app to reverse the visit, or reject to keep it.",
+                    $"The family of {childNameStr} refused the vaccination at home (reported by {paNameStr}). Reason: {reasonStr}. Open the VacDoc app to reverse the visit, or to reassign it to another PA or another date.",
                     "Patient Refused at Home — Approval Needed",
                     sender: refusalSender
                 ));
@@ -847,6 +861,14 @@ namespace VaccineAPI.Controllers
                 .Where(r => r.DoctorId == doctorId && r.Status == "Pending")
                 .OrderByDescending(r => r.RequestedAt)
                 .ToListAsync();
+            // A report left Pending on an assignment that was since reassigned, cancelled or removed asks nothing of
+            // the doctor: its vaccines may already belong to another PA (PA_ASSIGN_FIXES_SPEC.md R1).
+            var pendingAsgIds = pending.Select(r => r.AssignmentId).Distinct().ToList();
+            var openAsgs = await _db.PAAssignments.Where(a => pendingAsgIds.Contains(a.Id) && !a.IsCancelled).ToDictionaryAsync(a => a.Id);
+            pending = pending.Where(r => openAsgs.ContainsKey(r.AssignmentId)).ToList();
+            var startedAsgIds = await _db.PAAssignmentSchedules.Where(l => pendingAsgIds.Contains(l.AssignmentId))
+                .Join(_db.Schedules, l => l.ScheduleId, s => s.Id, (l, s) => new { l.AssignmentId, s.IsDone })
+                .Where(x => x.IsDone).Select(x => x.AssignmentId).Distinct().ToListAsync();
 
             var childIds = pending.Select(r => r.ChildId).Distinct().ToList();
             var childNames = await _db.Childs
@@ -872,7 +894,17 @@ namespace VaccineAPI.Controllers
                 PaName = paNames.ContainsKey(r.PaId) ? paNames[r.PaId] : "",
                 RequestedAt = r.RequestedAt,
                 Reason = r.Reason,
-                PriorRefusals = priorCounts.ContainsKey(r.ChildId) ? priorCounts[r.ChildId] : 0
+                PriorRefusals = priorCounts.ContainsKey(r.ChildId) ? priorCounts[r.ChildId] : 0,
+                // The visit as it stands, so the doctor's Reassign sheet opens on it.
+                openAsgs[r.AssignmentId].TargetDate,
+                openAsgs[r.AssignmentId].IsScheduledVisit,
+                WindowStart = VaccineAPI.Services.VisitStatus.FormatHm(openAsgs[r.AssignmentId].WindowStart),
+                openAsgs[r.AssignmentId].WindowMinutes,
+                openAsgs[r.AssignmentId].Area,
+                openAsgs[r.AssignmentId].Notes,
+                openAsgs[r.AssignmentId].BookingId,
+                openAsgs[r.AssignmentId].ClinicId,
+                HasGiven = startedAsgIds.Contains(r.AssignmentId)
             });
 
             return Ok(new { IsSuccess = true, ResponseData = result });
@@ -892,7 +924,16 @@ namespace VaccineAPI.Controllers
             if (request.DoctorId != doctorId)
                 return Ok(new { IsSuccess = false, Message = "Not authorised" });
             var approveAsg = await _db.PAAssignments.FindAsync(id);
-            if (approveAsg != null && approveAsg.IsCashConfirmedByDoctor)
+            // Never reverse on a report whose assignment moved on: a reassigned visit keeps the old row's invoice
+            // link, so this would un-give the new PA's vaccines (PA_ASSIGN_FIXES_SPEC.md R1).
+            if (approveAsg == null || approveAsg.IsCancelled)
+            {
+                request.Status = VaccineAPI.Services.VisitFollowThrough.RefusalClosed;
+                request.ResolvedAt = DateTime.UtcNow;
+                await _db.SaveChangesAsync();
+                return Ok(new { IsSuccess = false, Message = "This visit was already reassigned or closed, so there is nothing to reverse." });
+            }
+            if (approveAsg.IsCashConfirmedByDoctor)
                 return Ok(new { IsSuccess = false, Message = "Cash is already confirmed for this assignment. Changes go through an Amendment." });
 
             var approveResult = await DeleteAssignment(id, doctorId, "FullReset",
@@ -921,12 +962,20 @@ namespace VaccineAPI.Controllers
             if (request.DoctorId != dto.DoctorId)
                 return Ok(new { IsSuccess = false, Message = "Not authorised" });
 
+            var rjAsg = await _db.PAAssignments.FindAsync(request.AssignmentId);
+            // An older screen may still list a report whose visit has moved on. "The assignment stays active" would be untrue.
+            if (rjAsg == null || rjAsg.IsCancelled)
+            {
+                request.Status = VaccineAPI.Services.VisitFollowThrough.RefusalClosed;
+                request.ResolvedAt = DateTime.UtcNow;
+                await _db.SaveChangesAsync();
+                return Ok(new { IsSuccess = false, Message = "This visit was already reassigned or closed, so there is nothing to reject." });
+            }
+
             request.Status = "Rejected";
             request.ResolvedAt = DateTime.UtcNow;
             request.RejectionNote = dto.Notes;
-            var rjAsg = await _db.PAAssignments.FindAsync(request.AssignmentId);
-            if (rjAsg != null)
-                VaccineAPI.Services.AssignmentAudit.Add(_db, "RefusalRejected", rjAsg, "DOCTOR", dto.DoctorId,
+            VaccineAPI.Services.AssignmentAudit.Add(_db, "RefusalRejected", rjAsg, "DOCTOR", dto.DoctorId,
                     "Doctor rejected the refusal report; the visit continues", dto.Notes);
 
             try { await _db.SaveChangesAsync(); }
@@ -1027,21 +1076,40 @@ namespace VaccineAPI.Controllers
             if (old.IsCancelled)
                 return Ok(new { IsSuccess = false, Message = "Cannot reassign a cancelled assignment" });
 
-            if (dto.NewPaId == old.PersonalAssistantId)
-                return Ok(new { IsSuccess = false, Message = "This PA already has the assignment. Pick a different PA." });
+            // The home booking this visit is for, when the caller names one the assignment does not carry yet.
+            // A cancelled or dismissed booking lets go of its visit; an open one does not, and the doctor is told
+            // instead of the new booking silently staying unconfirmed.
+            Booking? linkBooking = null;
+            if (dto.BookingId.HasValue && dto.BookingId != old.BookingId)
+            {
+                if (old.BookingId.HasValue && await _db.Bookings.AnyAsync(b => b.Id == old.BookingId.Value && (b.Status == "Pending" || b.Status == "Confirmed")))
+                    return Ok(new { IsSuccess = false, Message = "This visit is already for another home booking of this patient. To move only the visit, use Reassign on the patient's page." });
+                linkBooking = await _db.Bookings.FirstOrDefaultAsync(b => b.Id == dto.BookingId.Value && b.ChildId == old.ChildId);
+                if (linkBooking == null)
+                    return Ok(new { IsSuccess = false, Message = "Booking not found for this patient." });
+                if (linkBooking.Status != "Pending" && linkBooking.Status != "Confirmed")
+                    return Ok(new { IsSuccess = false, Message = "This booking is already closed." });
+                if (await _db.PAAssignments.AnyAsync(x => x.BookingId == linkBooking.Id && !x.IsCancelled))
+                    return Ok(new { IsSuccess = false, Message = "This booking already has a PA assignment." });
+            }
+            var homeBookingId = linkBooking?.Id ?? old.BookingId;
 
             // Visit fields. A caller that sends IsScheduledVisit (the vaccine page Reassign sheet)
             // sets them, checked exactly like EditVisit. A caller that does not (tracking page)
             // carries the old ones. Either way a date change keeps the window (owner, 2026-11-25).
             var newTargetDate = dto.TargetDate ?? old.TargetDate;
+            // A booking linked here without a date brings the parent's day, unless the visit already has a day ahead (R2).
+            if (!dto.TargetDate.HasValue && linkBooking?.PreferredDate != null && linkBooking.PreferredDate.Value.Date >= Pkt.Today().Date
+                && (old.TargetDate == null || old.TargetDate.Value.Date < Pkt.Today().Date))
+                newTargetDate = linkBooking.PreferredDate.Value.Date;
             var visitDateMoved = newTargetDate?.Date != old.TargetDate?.Date;
             bool visitScheduled; TimeSpan? visitWs; int visitWm; string? visitArea;
             if (dto.IsScheduledVisit.HasValue)
             {
                 visitScheduled = dto.IsScheduledVisit.Value;
                 // A home booking is always a scheduled visit (same rule as Create).
-                if (!visitScheduled && old.BookingId.HasValue)
-                    visitScheduled = await _db.Bookings.AnyAsync(b => b.Id == old.BookingId.Value && b.Type == "HomeBooked");
+                if (!visitScheduled && homeBookingId.HasValue)
+                    visitScheduled = await _db.Bookings.AnyAsync(b => b.Id == homeBookingId.Value && b.Type == "HomeBooked");
                 var visitErr = VaccineAPI.Services.VisitStatus.Validate(visitScheduled, newTargetDate, dto.WindowStart, dto.WindowMinutes, dto.Area,
                     visitDateMoved && newTargetDate.HasValue && newTargetDate.Value.Date < Pkt.Today().Date, Pkt.Today(),
                     out visitWs, out visitWm, out visitArea);
@@ -1051,13 +1119,57 @@ namespace VaccineAPI.Controllers
             }
             else
             {
-                visitScheduled = old.IsScheduledVisit;
+                visitScheduled = old.IsScheduledVisit || (linkBooking != null && linkBooking.Type == "HomeBooked");
                 visitWs        = old.WindowStart;
                 visitWm        = old.WindowMinutes;
                 visitArea      = old.Area;
             }
             // The tie-break order belongs to the old day and time slot; reset it when either moves.
             int? visitOrder = visitScheduled && !visitDateMoved && visitWs == old.WindowStart ? old.VisitOrder : null;
+            var visitTimeMoved = visitDateMoved || visitWs != old.WindowStart;
+            // The Reassign sheet shows the guidelines, so an emptied field there means "none". Other callers send
+            // nothing or blank to keep them.
+            var newNotes = !string.IsNullOrEmpty(dto.Notes) || (dto.Notes != null && dto.IsScheduledVisit.HasValue) ? dto.Notes : old.Notes;
+            var actorType = dto.RequestingManagerId.HasValue ? "MANAGER" : "DOCTOR";
+            var actorId = dto.RequestingManagerId ?? old.DoctorId;
+
+            // Same PA: "reassign" means another date or time (owner, 2026-12-28). The assignment is edited in place,
+            // so its vaccines, invoice and history stay on one row.
+            if (dto.NewPaId == old.PersonalAssistantId)
+            {
+                if (!visitTimeMoved && linkBooking == null && visitScheduled == old.IsScheduledVisit
+                    && visitArea == old.Area && visitWm == old.WindowMinutes && (newNotes ?? "") == (old.Notes ?? ""))
+                    return Ok(new { IsSuccess = false, Message = "This PA already has the assignment. Pick a different PA, or change the date or time." });
+
+                var was = VisitText(old);
+                old.TargetDate       = newTargetDate?.Date;
+                old.IsScheduledVisit = visitScheduled;
+                old.WindowStart      = visitWs;
+                old.WindowMinutes    = (short)visitWm;
+                old.Area             = visitArea;
+                old.VisitOrder       = visitOrder;
+                old.Notes            = newNotes;
+                if (linkBooking != null) old.BookingId = linkBooking.Id;
+                if (visitTimeMoved)
+                    await VaccineAPI.Services.VisitFollowThrough.CloseRefusals(_db, old, VaccineAPI.Services.VisitFollowThrough.RefusalMoved,
+                        actorType, actorId, "Refusal report closed: the visit moved to another day or time");
+                VaccineAPI.Services.AssignmentAudit.Add(_db, "VisitEdited", old, actorType, actorId,
+                    $"Visit changed from {was} to {VisitText(old)}, same PA", dto.Reason);
+                await NotifyVisitChanged(old, was, VisitText(old));
+                if (linkBooking != null && linkBooking.Status == "Pending")
+                    await VaccineAPI.Services.VisitFollowThrough.ConfirmBooking(_db, linkBooking, dto.BookingDoctorComment, old.TargetDate);
+                try { await _db.SaveChangesAsync(); }
+                catch (Exception ex)
+                {
+                    return Ok(new { IsSuccess = false, Message = ex.InnerException?.Message ?? ex.Message });
+                }
+                return Ok(new { IsSuccess = true, ResponseData = new { NewAssignmentId = old.Id, SamePa = true } });
+            }
+
+            // The outgoing PA's "refused at home" report ends with their assignment. Left open, approving it later
+            // would un-give the new PA's vaccines through the invoice link the old row keeps.
+            await VaccineAPI.Services.VisitFollowThrough.CloseRefusals(_db, old, VaccineAPI.Services.VisitFollowThrough.RefusalReassigned,
+                actorType, actorId, "Refusal report closed: the visit was reassigned");
 
             // Cancel the old one
             old.IsCancelled  = true;
@@ -1073,13 +1185,13 @@ namespace VaccineAPI.Controllers
                 ClinicId                    = old.ClinicId,
                 PersonalAssistantId         = dto.NewPaId,
                 ChildId                     = old.ChildId,
-                Notes                       = !string.IsNullOrEmpty(dto.Notes) ? dto.Notes : old.Notes,
+                Notes                       = newNotes,
                 AssignedAt                  = DateTime.UtcNow,
                 IsCompleted                 = false,
                 ReassignedFromAssignmentId  = old.Id,
                 InvoiceSubmissionId         = old.InvoiceSubmissionId,
                 TargetDate                  = newTargetDate,
-                BookingId                   = old.BookingId,
+                BookingId                   = homeBookingId,
                 // R6: a scheduled visit keeps its window/area/order on reassign unless the
                 // caller edits them. An explicit completion does not carry (the new PA completes it).
                 IsScheduledVisit            = visitScheduled,
@@ -1195,11 +1307,14 @@ namespace VaccineAPI.Controllers
             // Notify the PARENT that their vaccine coordinator has changed. Fires on every
             // reassignment (not just first assignment) — the parent needs to know who is
             // coordinating now. Same helper as Create; passes isReassignment for the wording.
-            await NotifyParentOfAssignment(old.ChildId, dto.NewPaId, old.ClinicId, isReassignment: true);
+            await NotifyParentOfAssignment(old.ChildId, dto.NewPaId, old.ClinicId, isReassignment: true,
+                movedVisit: visitTimeMoved && visitScheduled && newTargetDate.HasValue ? VisitWhen(newAssignment) : null);
+            if (linkBooking != null && linkBooking.Status == "Pending")
+                await VaccineAPI.Services.VisitFollowThrough.ConfirmBooking(_db, linkBooking, dto.BookingDoctorComment, newAssignment.TargetDate);
 
             var reKid = await _db.Childs.FindAsync(old.ChildId);
             VaccineAPI.Services.NotifyHelper.Add(_db, "PaNewAssignment", "PA", dto.NewPaId, "New patient assigned",
-                $"{reKid?.Name ?? "A patient"} has been reassigned to you: {await DoseListFor(newAssignment.Id)}. Open Assignments to see the visit.", old.ChildId, old.ClinicId);
+                $"{reKid?.Name ?? "A patient"} has been reassigned to you: {await DoseListFor(newAssignment.Id)}.{WhereToLook(newAssignment)}", old.ChildId, old.ClinicId);
             if (old.PersonalAssistantId != dto.NewPaId)
                 VaccineAPI.Services.NotifyHelper.Add(_db, "PaAssignmentRemoved", "PA", old.PersonalAssistantId, "Assignment reassigned",
                     $"{reKid?.Name ?? "A patient"} has been reassigned to another assistant.", old.ChildId, old.ClinicId);
@@ -1280,6 +1395,8 @@ namespace VaccineAPI.Controllers
             asg.CancelledAt = DateTime.UtcNow;
             asg.CancelReason = "Taken back by the doctor" + (string.IsNullOrWhiteSpace(dto.Reason) ? "" : ": " + dto.Reason);
             asg.CancelledBy = "TAKEBACK";
+            await VaccineAPI.Services.VisitFollowThrough.CloseRefusals(_db, asg, VaccineAPI.Services.VisitFollowThrough.RefusalClosed,
+                "DOCTOR", asg.DoctorId, "Refusal report closed: the doctor took the visit back");
 
             VaccineAPI.Services.AssignmentAudit.Add(_db, "TakenBack", asg, "DOCTOR", asg.DoctorId,
                 $"Taken back from PA {paId}: doses stay given, doctor collects", dto.Reason,
@@ -1404,7 +1521,8 @@ namespace VaccineAPI.Controllers
         // vaccines. Reused by Create (first assignment) and Reassign (PA swap). Phone is read
         // live from the PA's linked User (PersonalAssistant has no phone field of its own);
         // the PA photo is delivered via ProfileImage on the PA record and rendered by VacParent.
-        private async Task NotifyParentOfAssignment(long childId, long paId, long? clinicId, bool isReassignment = false)
+        // movedVisit: the home visit's new day and time, when the reassign changed it.
+        private async Task NotifyParentOfAssignment(long childId, long paId, long? clinicId, bool isReassignment = false, string? movedVisit = null)
         {
             var child = await _db.Childs.Include(c => c.User)
                                         .FirstOrDefaultAsync(c => c.Id == childId);
@@ -1427,7 +1545,8 @@ namespace VaccineAPI.Controllers
                 ChildId         = child.Id,
                 ClinicId        = clinicId,
                 Title           = isReassignment ? "Your vaccine companion has changed" : "Your vaccine companion",
-                Message         = lead + (string.IsNullOrEmpty(paPhone) ? "" : $" You can reach them at {paPhone}."),
+                Message         = lead + (movedVisit == null ? "" : $" The home visit is now on {movedVisit}.")
+                                       + (string.IsNullOrEmpty(paPhone) ? "" : $" You can reach them at {paPhone}."),
                 PaName          = assignedPa.Name,
                 PaPhone         = paPhone,
                 PaPhoneWhatsApp = ToWhatsAppNumber(paPhone, paCountryCode),
@@ -1437,6 +1556,13 @@ namespace VaccineAPI.Controllers
             });
             await _db.SaveChangesAsync();
         }
+
+        // A future-dated job (visit or clinic) sits under Upcoming until its day (PA_ASSIGNMENTS_THREE_TABS_SPEC),
+        // so name the day. No tab name here: older app versions have different tabs.
+        private static string WhereToLook(PAAssignment a) =>
+            a.TargetDate.HasValue && a.TargetDate.Value.Date > Pkt.Today()
+                ? $" Visit is on {a.TargetDate.Value:ddd dd MMM}. Open Assignments to see it."
+                : " Open Assignments to see the visit.";
 
         // Comma-separated dose names pinned to an assignment, for push/notification text.
         private async Task<string> DoseListFor(long assignmentId)
@@ -1557,9 +1683,13 @@ namespace VaccineAPI.Controllers
                 "Target date " + (oldTarget.HasValue ? oldTarget.Value.ToString("dd MMM yyyy") + " to " : "set to ")
                 + (dto.TargetDate.HasValue ? dto.TargetDate.Value.ToString("dd MMM yyyy") : "none"));
             if (oldTarget?.Date != dto.TargetDate?.Date && !assignment.IsCompleted && !assignment.IsCancelled)
+            {
                 await NotifyVisitChanged(assignment,
                     oldTarget.HasValue ? oldTarget.Value.ToString("dd MMM") : "no date",
                     dto.TargetDate.HasValue ? dto.TargetDate.Value.ToString("dd MMM") : "no date");
+                await VaccineAPI.Services.VisitFollowThrough.CloseRefusals(_db, assignment, VaccineAPI.Services.VisitFollowThrough.RefusalMoved,
+                    "DOCTOR", assignment.DoctorId, "Refusal report closed: the visit moved to another day");
+            }
 
             try { await _db.SaveChangesAsync(); }
             catch (Exception ex)
@@ -1652,6 +1782,22 @@ namespace VaccineAPI.Controllers
                         });
                     }
                 }
+                // Which home booking is this visit for? The caller's own BookingId wins. A caller that named none
+                // gets the child's nearest pending one, with the parent's date when no date was sent
+                // (PA_ASSIGN_FIXES_SPEC.md R2). Resolved here because the date decides which doses may be given.
+                var bookingFoundHere = false;
+                if (!dto.BookingId.HasValue && dto.NoBooking != true)
+                {
+                    var found = await VaccineAPI.Services.VisitFollowThrough.BookingFor(_db, dto.ChildId, requestedIds, dto.TargetDate, Pkt.Today());
+                    if (found != null)
+                    {
+                        dto.BookingId = found.Id;
+                        bookingFoundHere = true;
+                        if (!dto.TargetDate.HasValue && found.PreferredDate.HasValue && found.PreferredDate.Value.Date >= Pkt.Today().Date)
+                            dto.TargetDate = found.PreferredDate.Value.Date;
+                    }
+                }
+
                 // A dose may be handed to a PA only if it can legally be given on the visit's target date
                 // (DoseEligibility = the give-time age/gap rules; a PA has no override there). Due date is
                 // not the test: due 10 Jan assigned for 3 Jan is fine when 3 Jan is inside the window.
@@ -1691,6 +1837,14 @@ namespace VaccineAPI.Controllers
                     scheduled = await _db.Bookings.AnyAsync(b => b.Id == dto.BookingId.Value && b.Type == "HomeBooked");
                 var visitErr = VaccineAPI.Services.VisitStatus.Validate(scheduled, dto.TargetDate, dto.WindowStart, dto.WindowMinutes,
                     dto.Area, true, Pkt.Today(), out var visitWs, out var visitWm, out var visitArea);
+                // The booking was the server's own guess, so it must not turn a request that used to work into an
+                // error (a back-dated assignment): keep the link, drop the home-visit flag.
+                if (visitErr != null && bookingFoundHere && dto.IsScheduledVisit != true)
+                {
+                    scheduled = false;
+                    visitErr = VaccineAPI.Services.VisitStatus.Validate(false, dto.TargetDate, dto.WindowStart, dto.WindowMinutes,
+                        dto.Area, true, Pkt.Today(), out visitWs, out visitWm, out visitArea);
+                }
                 if (visitErr != null)
                     return Ok(new { IsSuccess = false, Message = visitErr });
 
@@ -1802,53 +1956,16 @@ namespace VaccineAPI.Controllers
                     await _db.SaveChangesAsync();
                 }
 
-                // Assigning a PA to a child with a pending home-visit booking confirms that booking
-                // and tells the parent (same "Booking Confirmed" notification BookingController
-                // writes). The booking the doctor linked (BookingId) wins; otherwise the child's
-                // pending home-visit booking whose preferred date is closest to the assigned
-                // group's date. Never lets a booking problem fail the assignment.
+                // Assigning a PA for a pending booking confirms it and tells the parent. The booking is the one the
+                // doctor named or the one found above. Never lets a booking problem fail the assignment.
                 try
                 {
-                    Booking? bookingToConfirm = null;
-                    if (dto.BookingId.HasValue)
-                        bookingToConfirm = await _db.Bookings.FirstOrDefaultAsync(b => b.Id == dto.BookingId.Value && b.Status == "Pending");
-                    if (bookingToConfirm == null && !dto.BookingId.HasValue)
-                    {
-                        var pendingBookings = await _db.Bookings
-                            .Where(b => b.ChildId == dto.ChildId && b.Type == "HomeBooked" && b.Status == "Pending")
-                            .ToListAsync();
-                        if (pendingBookings.Count > 0)
-                        {
-                            var groupDate = (await _db.Schedules.Where(x => requestedIds.Contains(x.Id))
-                                                .Select(x => (DateTime?)x.Date).OrderBy(x => x).FirstOrDefaultAsync())
-                                            ?? Pkt.NowWall();
-                            bookingToConfirm = pendingBookings
-                                .OrderBy(b => Math.Abs(((b.PreferredDate ?? b.CreatedAt).Date - groupDate.Date).TotalDays))
-                                .First();
-                        }
-                    }
+                    var bookingToConfirm = dto.BookingId.HasValue
+                        ? await _db.Bookings.FirstOrDefaultAsync(b => b.Id == dto.BookingId.Value && b.Status == "Pending")
+                        : null;
                     if (bookingToConfirm != null)
                     {
-                        bookingToConfirm.Status = "Confirmed";
-                        bookingToConfirm.UpdatedAt = DateTime.UtcNow;
-                        if (!string.IsNullOrWhiteSpace(dto.BookingDoctorComment))
-                            bookingToConfirm.DoctorComment = dto.BookingDoctorComment;
-                        _db.Notifications.Add(new Notification
-                        {
-                            Type = "BookingConfirmed",
-                            RecipientType = "PARENT",
-                            RecipientId = bookingToConfirm.ParentUserId,
-                            BookingId = bookingToConfirm.Id,
-                            ChildId = bookingToConfirm.ChildId,
-                            ClinicId = bookingToConfirm.ClinicId,
-                            Title = "Booking Confirmed",
-                            Message = "Your " + (bookingToConfirm.Type == "HomeBooked" ? "home visit" : "clinic visit") +
-                                " booking for " + bookingToConfirm.ChildName + " has been confirmed." +
-                                (string.IsNullOrEmpty(bookingToConfirm.DoctorComment) ? "" : " Note: " + bookingToConfirm.DoctorComment),
-                            IsRead = false,
-                            CreatedAt = DateTime.UtcNow
-                        });
-                        await VaccineAPI.Services.BookingTwins.DismissPendingTwins(_db, bookingToConfirm);
+                        await VaccineAPI.Services.VisitFollowThrough.ConfirmBooking(_db, bookingToConfirm, dto.BookingDoctorComment, dto.TargetDate);
                         await _db.SaveChangesAsync();
                         bookingConfirmedId = bookingToConfirm.Id;
                     }
@@ -1881,11 +1998,7 @@ namespace VaccineAPI.Controllers
 
                 // Push to the PA (the Notification row is what triggers it).
                 var createKid = await _db.Childs.FindAsync(dto.ChildId);
-                // A future-dated job (visit or clinic) sits under Upcoming until its day (PA_ASSIGNMENTS_THREE_TABS_SPEC),
-                // so name the day. No tab name here: older app versions have different tabs.
-                var whereToLook = assignment.TargetDate.HasValue && assignment.TargetDate.Value.Date > Pkt.Today()
-                    ? $" Visit is on {assignment.TargetDate.Value:ddd dd MMM}. Open Assignments to see it."
-                    : " Open Assignments to see the visit.";
+                var whereToLook = WhereToLook(assignment);
                 VaccineAPI.Services.NotifyHelper.Add(_db, "PaNewAssignment", "PA", dto.PersonalAssistantId, "New patient assigned",
                     $"{createKid?.Name ?? "A patient"} has been assigned to you: {await DoseListFor(assignment.Id)}.{whereToLook}", dto.ChildId, dto.ClinicId);
                 VaccineAPI.Services.AssignmentAudit.Add(_db, "Created", assignment,
@@ -2200,6 +2313,7 @@ namespace VaccineAPI.Controllers
                     WindowStart = VaccineAPI.Services.VisitStatus.FormatHm(a.WindowStart),
                     a.WindowMinutes,
                     a.Area,
+                    a.BookingId,
                     a.VisitCompletedAt,
                     a.Notes,
                     a.AssignmentStatus,
@@ -2459,8 +2573,20 @@ namespace VaccineAPI.Controllers
                 a.ChildId, a.ClinicId);
             if (a.IsScheduledVisit && kid != null)
                 VaccineAPI.Services.NotifyHelper.Add(_db, "VisitChanged", "PARENT", kid.UserId, "Home visit updated",
-                    $"{name}'s home visit is now {after.Trim()}.", a.ChildId, a.ClinicId);
+                    a.TargetDate.HasValue ? $"{name}'s home visit is now on {VisitWhen(a)}." : $"{name}'s home visit is now {after.Trim()}.", a.ChildId, a.ClinicId);
         }
+
+        // "30 Dec 15:00 DHA", as EditVisit writes it. A visit without a date reads "no date".
+        private static string VisitText(PAAssignment a) =>
+            ((a.TargetDate.HasValue ? $"{a.TargetDate:dd MMM}" : "no date")
+             + (a.IsScheduledVisit ? $" {VaccineAPI.Services.VisitStatus.FormatHm(a.WindowStart) ?? "TBD"} {a.Area}" : "")).Trim();
+
+        // For the parent: "Tue 30 Dec, 3:00 pm", or the day alone while no time is set.
+        private static string VisitWhen(PAAssignment a) =>
+            VaccineAPI.Services.VisitFollowThrough.DayText(a.TargetDate!.Value)
+            + (a.WindowStart.HasValue
+                ? ", " + a.TargetDate.Value.Date.Add(a.WindowStart.Value).ToString("h:mm tt", System.Globalization.CultureInfo.InvariantCulture).ToLowerInvariant()
+                : "");
 
         private static bool VisitOpen(PAAssignment a) => a.IsScheduledVisit && !a.IsCancelled && !a.IsCashConfirmedByDoctor;
 
@@ -2481,6 +2607,9 @@ namespace VaccineAPI.Controllers
 
             var before = $"{a.TargetDate:dd MMM} {VaccineAPI.Services.VisitStatus.FormatHm(a.WindowStart) ?? "TBD"} {a.Area}";
             var oldWm = a.WindowMinutes;
+            if (dateMoved || ws != a.WindowStart)
+                await VaccineAPI.Services.VisitFollowThrough.CloseRefusals(_db, a, VaccineAPI.Services.VisitFollowThrough.RefusalMoved,
+                    "DOCTOR", a.DoctorId, "Refusal report closed: the visit moved to another day or time");
             a.TargetDate = dto.TargetDate?.Date;
             a.WindowStart = ws;
             a.WindowMinutes = (short)wm;
@@ -2638,6 +2767,10 @@ namespace VaccineAPI.Controllers
         public string? WindowStart { get; set; }   // "HH:mm" PKT wall time
         public int? WindowMinutes { get; set; }
         public string? Area { get; set; }
+        // The home booking this visit is for, when the old assignment had none (Bookings page, "Already with X").
+        // It is linked and, if still pending, confirmed.
+        public long? BookingId { get; set; }
+        public string? BookingDoctorComment { get; set; }
         public long? RequestingManagerId { get; set; }
         // Required on the doctor-initiated path (RequestingManagerId absent) — ignored when a
         // manager is calling, since that path is fenced by ManagerPermission/ManagerAccess instead.
@@ -2683,6 +2816,9 @@ namespace VaccineAPI.Controllers
         public int? WindowMinutes { get; set; }
         public string? Area { get; set; }
         public long? BookingId { get; set; }
+        // True = the doctor said this visit is not for the child's pending home booking. Leave both out and the
+        // server links the nearest pending one (screens older than PA_ASSIGN_FIXES_SPEC.md).
+        public bool? NoBooking { get; set; }
         // Doctor's note saved on the booking when this assignment confirms it.
         public string? BookingDoctorComment { get; set; }
         public long? RequestingManagerId { get; set; }

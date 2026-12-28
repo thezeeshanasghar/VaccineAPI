@@ -164,14 +164,40 @@ namespace VaccineAPI.Services
 
         private async Task ParentBookingTomorrow(Context db, DateTime today)
         {
+            foreach (var r in await BookingsForTomorrow(db, today))
+                await PushService.SendOnceAsync(db, r.Key, "PARENT", r.Booking.ParentUserId, "Your visit is tomorrow",
+                    $"{r.Booking.ChildName}'s {(r.Booking.Type == "HomeBooked" ? "home visit" : "clinic visit")} with {Brand(r.Booking.DoctorId)} is booked for tomorrow.",
+                    Data("BookingReminder", r.Booking.ChildId));
+        }
+
+        // Confirmed bookings whose visit is tomorrow. When a PA holds the booking, the PA visit's own date decides
+        // (the doctor may have agreed another day), and a visit already done is left out. The key carries the date
+        // only when it is not the day the parent asked for, so keys sent before this rule still count.
+        public static async Task<List<(string Key, Booking Booking)>> BookingsForTomorrow(Context db, DateTime today)
+        {
             var tomorrow = today.AddDays(1);
-            var rows = await db.Bookings
-                .Where(b => b.Status == "Confirmed" && b.PreferredDate >= tomorrow && b.PreferredDate < tomorrow.AddDays(1))
-                .Select(b => new { b.Id, b.ChildId, b.ChildName, b.ParentUserId, b.DoctorId, b.Type })
+            var next = tomorrow.AddDays(1);
+            var movedIds = await db.PAAssignments
+                .Where(a => a.BookingId != null && !a.IsCancelled && a.TargetDate >= tomorrow && a.TargetDate < next)
+                .Select(a => a.BookingId!.Value).Distinct().ToListAsync();
+            var bookings = await db.Bookings
+                .Where(b => b.Status == "Confirmed" && ((b.PreferredDate >= tomorrow && b.PreferredDate < next) || movedIds.Contains(b.Id)))
                 .ToListAsync();
-            foreach (var b in rows)
-                await PushService.SendOnceAsync(db, $"bk1:{b.Id}", "PARENT", b.ParentUserId, "Your visit is tomorrow",
-                    $"{b.ChildName}'s {(b.Type == "HomeBooked" ? "home visit" : "clinic visit")} with {Brand(b.DoctorId)} is booked for tomorrow.", Data("BookingReminder", b.ChildId));
+            var ids = bookings.Select(b => (long?)b.Id).ToList();
+            var all = await db.PAAssignments.Where(a => ids.Contains(a.BookingId)).ToListAsync();
+            var visits = all.Where(a => !a.IsCancelled).ToList();
+            var result = new List<(string, Booking)>();
+            foreach (var b in bookings)
+            {
+                var visit = visits.Where(a => a.BookingId == b.Id).OrderByDescending(a => a.Id).FirstOrDefault();
+                if (visit != null && (visit.IsCompleted || visit.VisitCompletedAt.HasValue || visit.IsCashConfirmedByDoctor)) continue;
+                // "Take it back" is only possible once a vaccine is given, so that visit has happened.
+                if (visit == null && all.Where(a => a.BookingId == b.Id).OrderByDescending(a => a.Id).FirstOrDefault()?.CancelledBy == "TAKEBACK") continue;
+                var day = (visit?.TargetDate ?? b.PreferredDate)?.Date;
+                if (day != tomorrow) continue;
+                result.Add((day == b.PreferredDate?.Date ? $"bk1:{b.Id}" : $"bk1:{b.Id}:{day:yyyyMMdd}", b));
+            }
+            return result;
         }
 
         // True from 60 minutes before the visit window opens until it opens. Both are PKT wall-clock times of day.

@@ -98,12 +98,17 @@ namespace VaccineAPI.Models
             }
         }
 
+        // Patients registered through this Context, so building their schedule is not logged dose by dose.
+        private readonly System.Collections.Generic.HashSet<long> _registeredPatients = new();
+
         public override int SaveChanges(bool acceptAllChangesOnSuccess)
         {
             BumpConcurrencyTokens();
             CheckInventoryWriters();
             var pushes = PendingNotificationPushes();
+            var log = VaccineAPI.Services.PatientDoseLog.Collect(this, _registeredPatients);
             var n = base.SaveChanges(acceptAllChangesOnSuccess);
+            VaccineAPI.Services.PatientDoseLog.Write(this, log, _registeredPatients);
             _inventoryWriteMarks.Clear();
             DispatchPushes(pushes);
             return n;
@@ -114,7 +119,9 @@ namespace VaccineAPI.Models
             BumpConcurrencyTokens();
             CheckInventoryWriters();
             var pushes = PendingNotificationPushes();
+            var log = VaccineAPI.Services.PatientDoseLog.Collect(this, _registeredPatients);
             var n = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+            await VaccineAPI.Services.PatientDoseLog.WriteAsync(this, log, _registeredPatients, cancellationToken);
             _inventoryWriteMarks.Clear();
             DispatchPushes(pushes);
             return n;

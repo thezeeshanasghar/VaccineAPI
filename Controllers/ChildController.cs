@@ -4664,8 +4664,8 @@ namespace VaccineAPI.Controllers
         }
 
         // Public read-only record for the vaccinepk.com/verify page (Doctor 1 QR flow).
-        // Accepts whatever MR format is printed on a document: raw child id (schedule),
-        // "YYYY-id"/"YY-id" (travel) or "yy"+id (PID card).
+        // Accepts whatever MR format is printed on a document: the plain child id (everything
+        // printed now), or the older "YYYY-id"/"YY-id" (records) and "yy"+id (PID card).
         [HttpGet("VerifyRecord")]
         public IActionResult VerifyRecord([FromQuery] string mr)
         {
@@ -4678,10 +4678,13 @@ namespace VaccineAPI.Controllers
             }
             else if (compact.Length > 0 && compact.Length <= 12 && compact.All(char.IsDigit))
             {
-                candidates.Add(long.Parse(compact));
-                // PID card MR is the 2-digit year followed by the child id.
+                var plain = long.Parse(compact);
+                candidates.Add(plain);
+                // Older PID cards: the 2-digit year followed by the child id. Only for a number never
+                // issued as an MR number: a deleted child's 20131 must say "no record", not show child 131.
                 if (compact.Length > 3 && int.TryParse(compact.Substring(0, 2), out var yy)
-                    && yy >= 20 && yy <= Pkt.NowWall().Year % 100)
+                    && yy >= 20 && yy <= Pkt.NowWall().Year % 100
+                    && plain > (_db.Childs.Max(c => (long?)c.Id) ?? 0))
                 {
                     candidates.Add(long.Parse(compact.Substring(2)));
                 }
@@ -4899,8 +4902,10 @@ namespace VaccineAPI.Controllers
         private static string VerifyQrUrl(Doctor doctor, string type, string fallbackUrl) =>
             doctor?.Id == 1 ? $"{VaccinePkVerifyBase}?type={type}" : fallbackUrl;
 
-        // One MR format on every record/certificate: {year}-{childId}. VerifyRecord also accepts the older plain-id and yy+id forms.
-        private static string MrNumber(long childId) => $"{Pkt.NowWall().Year}-{childId}";
+        // One MR number everywhere: the child id, with no year (owner, 2026-12-29). The year was the
+        // print year, so it changed every January and read like a registration year. VerifyRecord and
+        // AgentSearch still accept the year forms on documents printed before this.
+        private static string MrNumber(long childId) => childId.ToString();
 
         private static bool IsTravelChild(Child child) =>
             child != null && string.Equals(child.Type, "travel", StringComparison.OrdinalIgnoreCase);
@@ -5061,9 +5066,7 @@ namespace VaccineAPI.Controllers
                 Border = PdfPCell.NO_BORDER,
                 PaddingLeft = 23f
             });
-            int currentYear = Pkt.NowWall().Year;
-            string mrNumber = currentYear.ToString()[2..];
-            detailsTable.AddCell(new PdfPCell(new Paragraph($"MR # {mrNumber}{dbChild.Id}", detailsFonts))
+            detailsTable.AddCell(new PdfPCell(new Paragraph($"MR # {MrNumber(dbChild.Id)}", detailsFonts))
             {
                 Border = PdfPCell.NO_BORDER,
                 PaddingLeft = 45f,
@@ -6167,8 +6170,7 @@ namespace VaccineAPI.Controllers
                 return GetYearOrMonthFromDays(value.Value);
             }
 
-            var currentYear = Pkt.NowWall().Year;
-            var mrNo = $"{currentYear}-{id}";
+            var mrNo = MrNumber(id);
             var guardian = child?.FatherName ?? "-";
             var childName = child?.Name ?? "-";
             var city = child?.City ?? "-";
@@ -6882,7 +6884,7 @@ namespace VaccineAPI.Controllers
             doc.Add(footTbl);
         }
 
-        // GET: api/Child/agent-search?query=2025-123  OR  query=1234567890123
+        // GET: api/Child/agent-search?query=8972  OR  query=2025-123  OR  query=1234567890123
         [RolesOnly("AGENT", "SUPERADMIN", "DOCTOR", "PA", "MANAGER")]
         [HttpGet("agent-search")]
         public ActionResult<object> AgentSearch([FromQuery] string query)
@@ -6893,9 +6895,9 @@ namespace VaccineAPI.Controllers
             query = query.Trim();
             Child child = null;
 
-            // Try MR number format: YYYY-ID
+            // Try MR number: the plain ID, or YYYY-ID on documents printed before 2026-12-29
             var parts = query.Split('-');
-            if (parts.Length == 2 && int.TryParse(parts[1], out int childId))
+            if (parts.Length <= 2 && int.TryParse(parts[^1], out int childId))
             {
                 child = _db.Childs
                     .Where(c => c.Type == "Travel" && c.Id == childId)
@@ -6913,7 +6915,6 @@ namespace VaccineAPI.Controllers
             if (child == null)
                 return NotFound(new { IsSuccess = false, Message = "No travel patient found with the given MR number or CNIC/Passport." });
 
-            var year = Pkt.NowWall().Year;
             return Ok(new
             {
                 IsSuccess = true,
@@ -6923,7 +6924,7 @@ namespace VaccineAPI.Controllers
                     child.Name,
                     child.FatherName,
                     child.CNIC,
-                    MrNo = $"{year}-{child.Id}",
+                    MrNo = MrNumber(child.Id),
                     VerificationUrl = $"https://myapi.vaccinationcentre.com/api/Child/Travel-PDF-Download/{child.Id}"
                 }
             });

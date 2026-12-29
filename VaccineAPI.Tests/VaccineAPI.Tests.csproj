@@ -21,4 +21,9 @@
     <ProjectReference Include="..\VaccineAPI.csproj" />
   </ItemGroup>
 
+  <!-- The PID card reads its logo from the working folder. -->
+  <ItemGroup>
+    <None Include="../Resources/Images/Vaccine.pdflogo.png" Link="Resources/Images/Vaccine.pdflogo.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

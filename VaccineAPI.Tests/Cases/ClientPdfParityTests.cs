@@ -275,7 +275,7 @@ public class ClientPdfParityTests : IDisposable
             using var db = w.NewContext();
             var c = Assert.IsType<ContentResult>(Ctl(db).GenerateVerifySchedule((int)w.ChildId));
             Assert.Equal("text/html", c.ContentType);
-            Assert.Contains($"{Pkt.NowWall().Year}-{w.ChildId}", c.Content);
+            Assert.Contains($"<strong>MR No.</strong></td><td>{w.ChildId}</td>", c.Content);   // the plain number, no year
         }
         // Travel child with nothing given: old apps keep the HTML summary instead of an error file
         using (var w = TravelWorld())
@@ -305,6 +305,72 @@ public class ClientPdfParityTests : IDisposable
             using var db = w.NewContext();
             Assert.True(Ctl(db).VerifyRecord(mr) is OkObjectResult, "MR format not resolved: " + mr);
         }
+    }
+
+    // Copies the world's child to other MR numbers, for the lookups that depend on real 5-digit ids.
+    private static void AddChildren(StockWorld w, params long[] ids)
+    {
+        foreach (var id in ids)
+        {
+            using var db = w.NewContext();
+            db.BypassInventoryWriterCheck = true;
+            var c = db.Childs.AsNoTracking().First(x => x.Id == w.ChildId);
+            c.Id = id; c.Name = "Child " + id; c.CNIC = "CNIC" + id;
+            db.Childs.Add(c);
+            db.SaveChanges();
+        }
+    }
+
+    private static string Json(object? o) => System.Text.Json.JsonSerializer.Serialize(o);
+
+    [Fact]
+    public void VerifyRecord_ADeletedChildsPlainNumber_NeverShowsAnotherChild()
+    {
+        using var w = TravelWorld();
+        int yy = Pkt.NowWall().Year % 100;
+        AddChildren(w, 131, 8972, 20140);                         // 20131 was issued, then deleted
+        using var db = w.NewContext();
+        Assert.IsType<NotFoundObjectResult>(Ctl(db).VerifyRecord("20131"));       // not "20" + child 131
+        // An old PID card (year digits + id) is a number never issued, so it still resolves
+        Assert.Contains("Child 8972", Json(Assert.IsType<OkObjectResult>(Ctl(db).VerifyRecord($"{yy}8972")).Value));
+        Assert.Contains("Child 8972", Json(Assert.IsType<OkObjectResult>(Ctl(db).VerifyRecord("8972")).Value));
+        Assert.Contains("Child 8972", Json(Assert.IsType<OkObjectResult>(Ctl(db).VerifyRecord("2026-8972")).Value));
+    }
+
+    [Theory]
+    [InlineData("8972")]          // printed now
+    [InlineData(" 8972 ")]
+    [InlineData("2026-8972")]     // printed before the year was dropped
+    [InlineData("CNIC8972")]
+    public void AgentSearch_FindsTheChild_ByPlainOrOldMrNumber_AndReturnsThePlainOne(string query)
+    {
+        using var w = TravelWorld("Travel");
+        AddChildren(w, 8972);
+        using var db = w.NewContext();
+        var json = Json(Assert.IsType<OkObjectResult>(Ctl(db).AgentSearch(query).Result).Value);
+        Assert.Contains("\"MrNo\":\"8972\"", json);
+    }
+
+    [Fact]
+    public void PrintedDocuments_ShowThePlainMrNumber()     // PDF_DUMP_DIR writes them out to look at
+    {
+        using var w = TravelWorld("");
+        AddChildren(w, 8972);
+        var dir = Environment.GetEnvironmentVariable("PDF_DUMP_DIR");
+        byte[] Out(string name, IActionResult r)
+        {
+            var b = Bytes(r);
+            Assert.StartsWith("%PDF", System.Text.Encoding.ASCII.GetString(b, 0, 4));
+            if (!string.IsNullOrEmpty(dir)) File.WriteAllBytes(Path.Combine(dir, name + ".pdf"), b);
+            return b;
+        }
+        // These two use a built-in font, so their text can be read; the travel certificate's cannot.
+        static string Text(byte[] pdf) => System.Text.Encoding.Latin1.GetString(Content(pdf));
+        using (var db = w.NewContext())
+            Assert.Contains("MR No: 8972", Text(Out("mr_schedule", Ctl(db).DownloadSchedulePDF(8972))));
+        using (var db = w.NewContext())
+            Assert.Contains("MR # 8972", Text(Out("mr_pid", Ctl(db).GeneratePIDPdf(8972))));
+        using (var db = w.NewContext()) Out("mr_travel", Ctl(db).GenerateTravelPdf(8972));
     }
 
     [Fact]

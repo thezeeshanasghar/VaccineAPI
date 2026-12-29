@@ -26,6 +26,8 @@ namespace VaccineAPI.Models
         public long? NewPhotoByUserId { get; set; }
         [MaxLength(255)] public string? NewPhotoNote { get; set; }
         public DateTime? UnlinkedAt { get; set; }
+        // Typed by the PA from the receipt, once. Null = not typed (old app versions, pictures before this).
+        public decimal? ReceiptAmount { get; set; }
     }
 
     // The picture bytes, alone in their own table; the row is deleted after 7 days.
@@ -36,7 +38,8 @@ namespace VaccineAPI.Models
         public byte[] Bytes { get; set; } = Array.Empty<byte>();
     }
 
-    // Which payment a picture covers: dose rows of one visit, or rows of one direct sale. Exactly one id set.
+    // Which payments a picture covers: dose rows of one or several patients paid in one transfer
+    // (ONE_RECEIPT_SEVERAL_PATIENTS_SPEC.md), or rows of one direct sale. Exactly one id set.
     [Table("paymentprooflink")]
     public class PaymentProofLink
     {
@@ -44,6 +47,8 @@ namespace VaccineAPI.Models
         [MaxLength(36)] public string ProofId { get; set; } = "";
         public long? ScheduleId { get; set; }
         public long? DirectSaleId { get; set; }
+        // The doctor took this patient off the transfer. The row stays so the same picture cannot put the patient back.
+        public DateTime? SeparatedAt { get; set; }
     }
 
     // Daily Online match: one per doctor per finished day, final.

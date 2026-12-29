@@ -6006,51 +6006,6 @@ namespace VaccineAPI.Controllers
             return Ok(new { IsSuccess = true, Message = "Payment verified." });
         }
 
-        // Closes (cash-confirmed + completed) every OPEN assignment that owns this invoice and is
-        // fully settled. Owners are resolved through the pin table (and the assignment's invoice
-        // hint), never "the child's newest open assignment": confirming invoice A must not close
-        // the sibling assignment for group B. An assignment is settled when every one of its
-        // pinned GIVEN doses with an amount is on a doctor-confirmed invoice (this one counts).
-        // Returns the assignments closed. Caller saves.
-        private List<PAAssignment> CloseSettledOwnersOfInvoice(InvoiceSubmission inv)
-        {
-            var closed = new List<PAAssignment>();
-            var owners = AssignmentResolver.OwnersOfInvoice(_db, inv.Id)
-                .Where(a => !a.IsCashConfirmedByDoctor).ToList();
-            if (owners.Count == 0)
-            {
-                // Sync-gap self-heal (2026-09-18 stuck-assignment class) kept, but exact: the open
-                // assignment pinning a dose of this invoice's own group.
-                var invDoses = _db.Schedules.Where(x => x.InvoiceSubmissionId == inv.Id).ToList();
-                owners = AssignmentResolver.OpenOwnersOfDoses(_db, inv.ChildId, invDoses);
-            }
-            foreach (var a in owners)
-            {
-                var pinnedDoses = (from l in _db.PAAssignmentSchedules
-                                   join sc in _db.Schedules on l.ScheduleId equals sc.Id
-                                   where l.AssignmentId == a.Id
-                                   select sc).ToList();
-                var settled = pinnedDoses
-                    .Where(x => x.IsDone && (x.Amount ?? 0) > 0)
-                    .All(x => x.InvoiceSubmissionId == inv.Id
-                              || (x.InvoiceSubmissionId.HasValue
-                                  && _db.InvoiceSubmissions.Any(i => i.Id == x.InvoiceSubmissionId.Value && i.IsConfirmedByDoctor)));
-                if (!settled) continue;
-                a.IsCashConfirmedByDoctor = true;
-                a.CashConfirmedAt = DateTime.UtcNow;
-                if (!a.IsCompleted)
-                {
-                    a.IsCompleted = true;
-                    a.CompletedAt = DateTime.UtcNow;
-                }
-                if (!a.InvoiceSubmissionId.HasValue)
-                    a.InvoiceSubmissionId = inv.Id;
-                _db.Entry(a).State = EntityState.Modified;
-                closed.Add(a);
-            }
-            return closed;
-        }
-
         // PATCH /api/Schedule/confirm-invoice/{id}?doctorId=X&callerUserId=Y&securityStamp=Z
         // Doctor confirms receipt of a full invoice (InvoiceSubmission row). This is the
         // cash-handover-confirmed moment: also stamps the linked PAAssignment (if any) so
@@ -6073,62 +6028,34 @@ namespace VaccineAPI.Controllers
             if (!VerifyCaller(callerUserId, securityStamp))
                 return Ok(new { IsSuccess = false, Message = "Not authorised to confirm this invoice." });
 
-            var inv = _db.InvoiceSubmissions.FirstOrDefault(i => i.Id == id);
-            if (inv == null)
-                return Ok(new { IsSuccess = false, Message = "Invoice not found." });
-            if (inv.DoctorId != doctorId)
-                return Ok(new { IsSuccess = false, Message = "Not authorised to confirm this invoice." });
-            if (inv.InvoiceStatus == "Cancelled")
-                return Ok(new { IsSuccess = false, Message = "This invoice was cancelled, so there is nothing to confirm. Refresh the page." });
-
-            if (inv.IsConfirmedByDoctor)
+            // Same lock as the screenshot routes: a confirm and "Same transfer" on this payment run one after the other.
+            lock (PaymentProofService.LockFor(doctorId))
             {
-                // Already confirmed — but if the linked assignment never actually synced (the
-                // exact stuck-assignment bug), self-heal it here instead of just erroring, so a
-                // doctor re-hitting Confirm on an already-confirmed row can still unblock it.
-                var healed = CloseSettledOwnersOfInvoice(inv);
-                if (healed.Count > 0)
+                var inv = _db.InvoiceSubmissions.FirstOrDefault(i => i.Id == id);
+                if (inv == null)
+                    return Ok(new { IsSuccess = false, Message = "Invoice not found." });
+                if (inv.DoctorId != doctorId)
+                    return Ok(new { IsSuccess = false, Message = "Not authorised to confirm this invoice." });
+                if (inv.IsConfirmedByDoctor && inv.InvoiceStatus != "Cancelled")
                 {
-                    _db.SaveChanges();
-                    return Ok(new { IsSuccess = true, Message = "Invoice was already confirmed — assignment sync gap fixed.", ResponseData = new { HealedSyncGap = true } });
+                    // Already confirmed — but if the linked assignment never actually synced (the
+                    // exact stuck-assignment bug), self-heal it here instead of just erroring, so a
+                    // doctor re-hitting Confirm on an already-confirmed row can still unblock it.
+                    var healed = InvoiceConfirm.CloseSettledOwners(_db, inv);
+                    if (healed.Count > 0)
+                    {
+                        _db.SaveChanges();
+                        return Ok(new { IsSuccess = true, Message = "Invoice was already confirmed — assignment sync gap fixed.", ResponseData = new { HealedSyncGap = true } });
+                    }
+                    return Ok(new { IsSuccess = false, Message = "Invoice already confirmed." });
                 }
-                return Ok(new { IsSuccess = false, Message = "Invoice already confirmed." });
+                var refusal = InvoiceConfirm.Refusal(_db, inv);
+                if (refusal != null) return Ok(new { IsSuccess = false, Message = refusal });
+
+                InvoiceConfirm.Apply(_db, inv, doctorId, callerUserId, bankAmount);
+                _db.SaveChanges();
+                return Ok(new { IsSuccess = true, Message = "Invoice confirmed." });
             }
-
-            // A PA ungave a dose on this invoice and the doctor has not decided it, and the dose is still not given:
-            // the invoice has no vaccine behind it, so it cannot be confirmed until that request is decided.
-            if (UngiveReversalGuard.PendingUngiveLogIdsForInvoice(_db, inv.Id, inv.ChildId).Count > 0)
-                return Ok(new { IsSuccess = false, Message = "A PA ungave a vaccine on this invoice and the request is still pending. Approve or reject it under Pending Reversal Approvals first." });
-
-            // A given, paid dose of this visit is not linked to any invoice: confirming would close the visit
-            // while that money has no invoice behind it. Re-download the invoice so it links first.
-            if (UngiveReversalGuard.UnlinkedPaidDosesOfInvoiceOwners(_db, inv.Id).Count > 0)
-                return Ok(new { IsSuccess = false, Message = "A given, paid vaccine of this visit is not linked to an invoice. Re-issue the invoice so it links, then confirm." });
-
-            inv.IsConfirmedByDoctor = true;
-            inv.ConfirmedAt = DateTime.UtcNow;
-            // Online payments: "Amount you see in the bank app" from the Confirm box (spec D8). Bulk confirm sends none.
-            if (bankAmount.HasValue && bankAmount.Value >= 0)
-            {
-                inv.BankAmount = Math.Round(bankAmount.Value, 2);
-                inv.BankAmountByUserId = AuthContext.Current != null ? AuthContext.Current.UserId : callerUserId;
-                inv.BankAmountAt = DateTime.UtcNow;
-            }
-
-            var confirmOwners = AssignmentResolver.OwnersOfInvoice(_db, inv.Id).Where(a => !a.IsCashConfirmedByDoctor).ToList();
-            var closedNow = CloseSettledOwnersOfInvoice(inv);
-            if (confirmOwners.Count == 0) confirmOwners = closedNow;
-            FinancialAudit.Stamp(_db, "Confirm", doctorId: doctorId, clinicId: inv?.ClinicId, childId: inv?.ChildId,
-                invoiceSubmissionId: inv?.Id, amount: inv?.TotalAmount, claimedPaId: inv?.PaId);
-            var confirmActor = AssignmentAudit.ActorFromUser(_db, callerUserId, doctorId);
-            foreach (var a in confirmOwners)
-                AssignmentAudit.Add(_db, "Confirmed", a, confirmActor.Type, confirmActor.Type == "DOCTOR" ? a.DoctorId : confirmActor.Id,
-                    "Invoice " + inv.Id + " confirmed, " + inv.TotalAmount.ToString("0")
-                    + (closedNow.Any(c => c.Id == a.Id) ? ". Assignment closed." : ""),
-                    null, new { invoiceId = inv.Id, amount = inv.TotalAmount });
-
-            _db.SaveChanges();
-            return Ok(new { IsSuccess = true, Message = "Invoice confirmed." });
         }
     }
 }

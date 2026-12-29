@@ -348,8 +348,10 @@ public class UngiveReversalGuardTests
         Assert.False(db3.InvoiceSubmissions.Single(i => i.Id == f.Invoice).IsConfirmedByDoctor);
     }
 
+    // Until 2026-12-28 this was refused (018ac4e). The owner's rule is that a doctor is never blocked; DoctorUngiveTests
+    // covers what happens to the invoice.
     [Fact]
-    public void Doctor_ungive_of_a_dose_on_a_confirmed_invoice_is_refused_and_the_invoice_survives()
+    public void Doctor_ungive_of_a_dose_on_a_confirmed_invoice_works_and_the_invoice_survives()
     {
         using var w = new StockWorld();
         var f = Seed(w, doseGiven: true, linked: true);
@@ -360,12 +362,11 @@ public class UngiveReversalGuardTests
         using (var db = w.NewContext())
         {
             var r = w.Schedules(db).Update(new ScheduleDTO { Id = f.Sched, ChildId = f.ChildId, DoseId = (int)f.DoseId, DoctorId = w.DoctorId, IsDone = false, IsSkip = false, Date = StockWorld.Today });
-            Assert.False(r.IsSuccess);
-            Assert.Contains("confirmed", r.Message);
+            Assert.True(r.IsSuccess, r.Message);
         }
         using var db2 = w.NewContext();
         Assert.True(db2.InvoiceSubmissions.Any(i => i.Id == f.Invoice));
-        Assert.True(db2.Schedules.Single(s => s.Id == f.Sched).IsDone);
+        Assert.False(db2.Schedules.Single(s => s.Id == f.Sched).IsDone);
     }
 
     [Fact]

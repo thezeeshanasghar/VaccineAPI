@@ -275,7 +275,8 @@ namespace VaccineAPI.Controllers
                     decimal consultRev = await _db.InvoiceSubmissions
                         .Where(x => x.DoctorId == doctorId
                             && (clinicId == 0 || x.ClinicId == clinicId)
-                            && x.InvoiceDate.Date >= f.Date && x.InvoiceDate.Date <= t.Date)
+                            && x.InvoiceDate.Date >= f.Date && x.InvoiceDate.Date <= t.Date
+                            && x.InvoiceStatus != "Cancelled")
                         .SumAsync(x => (decimal?)x.ConsultationFee) ?? 0;
 
                     decimal revenue = vaxRev + dsRev + consultRev;
@@ -328,7 +329,8 @@ namespace VaccineAPI.Controllers
 
                     decimal cConsult = await _db.InvoiceSubmissions
                         .Where(x => x.ClinicId == c.Id
-                            && x.InvoiceDate.Date >= curFrom.Date && x.InvoiceDate.Date <= curTo.Date)
+                            && x.InvoiceDate.Date >= curFrom.Date && x.InvoiceDate.Date <= curTo.Date
+                            && x.InvoiceStatus != "Cancelled")
                         .SumAsync(x => (decimal?)x.ConsultationFee) ?? 0;
 
                     decimal cRev = cVaxRev + cDsRev + cConsult;
@@ -416,7 +418,8 @@ namespace VaccineAPI.Controllers
                     decimal mConsult = await _db.InvoiceSubmissions
                         .Where(x => x.DoctorId == doctorId
                             && (clinicId == 0 || x.ClinicId == clinicId)
-                            && x.InvoiceDate.Date >= mFrom.Date && x.InvoiceDate.Date <= mTo.Date)
+                            && x.InvoiceDate.Date >= mFrom.Date && x.InvoiceDate.Date <= mTo.Date
+                            && x.InvoiceStatus != "Cancelled")
                         .SumAsync(x => (decimal?)x.ConsultationFee) ?? 0;
 
                     decimal mPurchase = await _db.Stocks
@@ -479,7 +482,8 @@ namespace VaccineAPI.Controllers
                     decimal mConsult = await _db.InvoiceSubmissions
                         .Where(x => x.DoctorId == doctorId
                             && (clinicId == 0 || x.ClinicId == clinicId)
-                            && x.InvoiceDate.Date >= mFrom.Date && x.InvoiceDate.Date <= mTo.Date)
+                            && x.InvoiceDate.Date >= mFrom.Date && x.InvoiceDate.Date <= mTo.Date
+                            && x.InvoiceStatus != "Cancelled")
                         .SumAsync(x => (decimal?)x.ConsultationFee) ?? 0;
 
                     decimal mPurchase = await _db.Stocks

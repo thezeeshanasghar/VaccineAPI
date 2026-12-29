@@ -42,7 +42,7 @@ namespace VaccineAPI.Services
 
         // S0: true when the dose is given and sits on an invoice the doctor already confirmed. Not behind a flag.
         public static bool StaffUngiveOnConfirmedInvoice(Context db, Schedule dose)
-            => UngiveReversalGuard.DoctorUngiveWouldDeleteConfirmedInvoice(db, dose);
+            => UngiveReversalGuard.IsOnConfirmedInvoice(db, dose);
 
         // A refused PA/manager ungive leaves one log row (not a reversal request, never shown in the pending list).
         // The refusal rolls the request's transaction back, so the caller builds the row here and saves it with

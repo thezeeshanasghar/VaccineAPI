@@ -343,7 +343,16 @@ namespace VaccineAPI.Controllers
         [Owns(OwnerKind.Schedule, "Id")]
         [HttpPut("child-schedule")]
         public Response<ScheduleDTO> Update(ScheduleDTO scheduleDTO)
-            => InOneTransaction(() => { IdentityBinding.Bind(_db, scheduleDTO); return UpdateCore(scheduleDTO); }, scheduleDTO);
+            => OneUngiveAtATime(scheduleDTO, () =>
+                InOneTransaction(() => { IdentityBinding.Bind(_db, scheduleDTO); return UpdateCore(scheduleDTO); }, scheduleDTO));
+
+        // An ungive changes the invoice total (DoctorUngive), so two for the same child run one after the other.
+        private Response<ScheduleDTO> OneUngiveAtATime(ScheduleDTO dto, Func<Response<ScheduleDTO>> work)
+        {
+            if (dto.IsDone) return work();
+            var childId = _db.Schedules.AsNoTracking().Where(x => x.Id == dto.Id).Select(x => x.ChildId).FirstOrDefault();
+            lock (DoctorUngive.LockFor(childId)) return work();
+        }
 
         private Response<ScheduleDTO> UpdateCore(ScheduleDTO scheduleDTO)
         {
@@ -390,11 +399,6 @@ namespace VaccineAPI.Controllers
                         return new Response<ScheduleDTO>(false, VisitReversal.PaUngiveAfterPaymentMsg, null);
                     }
                 }
-
-                // A doctor ungive deletes the linked invoice; refuse when that invoice is already confirmed.
-                if (!scheduleDTO.PaId.HasValue && !scheduleDTO.ManagerId.HasValue && scheduleDTO.IsDone == false
-                    && UngiveReversalGuard.DoctorUngiveWouldDeleteConfirmedInvoice(_db, dbSchedule))
-                    return new Response<ScheduleDTO>(false, UngiveReversalGuard.ConfirmedInvoiceUngiveMsg, null);
 
                 // CDC 4-day grace outcome for this give (set in the MinGap check below, carried
                 // onto the success Response so the client can show the informational note).
@@ -753,12 +757,11 @@ namespace VaccineAPI.Controllers
                     // are instant everywhere — Cancel, Reassign, ungive itself; PA actions that
                     // touch money get a review layer):
                     //
-                    //   DOCTOR ungive → invoice deleted immediately, below. No approval needed —
-                    //   a doctor approving their own action to themselves would be circular, and
-                    //   canOverridePaidUngive() already treats doctor ungive as unconditionally
-                    //   trusted.
+                    //   DOCTOR ungive → the invoice is reduced, or cancelled when this was its last
+                    //   given dose, immediately below (Services/DoctorUngive.cs). No approval needed:
+                    //   a doctor approving their own action to themselves would be circular.
                     //
-                    //   PA ungive → invoice is left untouched here. Instead this logs a pending
+                    //   PA or manager ungive → invoice is left untouched here. Instead this logs a pending
                     //   reversal onto the doctor's existing "Pending Reversal Approvals" queue
                     //   (Payment Reconciliation page — PaActivityLogController's
                     //   GetPendingReversals/ApproveReversal/RejectReversal was already built and
@@ -769,11 +772,12 @@ namespace VaccineAPI.Controllers
                     //   touches money surfaces here for the doctor to review.
                     if (wasGiven && (dbSchedule.InvoiceSubmissionId.HasValue || dbSchedule.IsPaymentCollected))
                     {
-                        if (scheduleDTO.PaId.HasValue)
+                        if (scheduleDTO.PaId.HasValue || scheduleDTO.ManagerId.HasValue)
                         {
                             _db.PaActivityLogs.Add(new PaActivityLog
                             {
-                                PaId = scheduleDTO.PaId.Value,
+                                PaId = scheduleDTO.PaId,
+                                ManagerId = scheduleDTO.ManagerId,
                                 DoctorId = VaccineAPI.Services.PaDoctor.Resolve(_db, scheduleDTO.PaId, scheduleDTO.ManagerId, scheduleDTO.DoctorId),
                                 ClinicId = null,
                                 PatientId = dbSchedule.ChildId,
@@ -786,50 +790,21 @@ namespace VaccineAPI.Controllers
                                 // fell back to "today," almost never the invoice's real date). This
                                 // FK, captured while it's still known, is what ApproveReversal now
                                 // reads directly instead of re-guessing.
-                                Notes = $"Amount pending reversal: {dbSchedule.Amount ?? 0} | ScheduleId: {dbSchedule.Id} | InvoiceSubmissionId: {dbSchedule.InvoiceSubmissionId}",
+                                Notes = (scheduleDTO.ManagerId.HasValue ? $"Ungiven by Manager (Id {scheduleDTO.ManagerId}). " : "")
+                                    + $"Amount pending reversal: {dbSchedule.Amount ?? 0} | ScheduleId: {dbSchedule.Id} | InvoiceSubmissionId: {dbSchedule.InvoiceSubmissionId}",
                                 IsReversal = true,
                                 ActionDate = DateTime.UtcNow
                             });
                         }
-                        else if (dbSchedule.InvoiceSubmissionId.HasValue)
-                        {
-                            var invoiceToDelete = _db.InvoiceSubmissions
-                                .FirstOrDefault(i => i.Id == dbSchedule.InvoiceSubmissionId.Value);
-                            if (invoiceToDelete != null)
-                            {
-                                var amendmentsToDelete = _db.InvoiceAmendments
-                                    .Where(am => am.InvoiceSubmissionId == invoiceToDelete.Id);
-                                _db.InvoiceAmendments.RemoveRange(amendmentsToDelete);
-
-                                // Clear the assignment's own FK if it pointed at this invoice, so
-                                // GetByPA doesn't dereference a row that's about to be removed.
-                                foreach (var linkedAssignment in _db.PAAssignments
-                                    .Where(a => a.InvoiceSubmissionId == invoiceToDelete.Id).ToList())
-                                    linkedAssignment.InvoiceSubmissionId = null;
-
-                                _db.InvoiceSubmissions.Remove(invoiceToDelete);
-                            }
-                        }
+                        else
+                            DoctorUngive.ApplyToInvoice(_db, dbSchedule, dbSchedule.Amount);
                     }
 
-                    // Void (not delete) the per-dose Invoice PDF/QR row — unlike InvoiceSubmission
-                    // this may already be a printed/shared certificate, so its QR should resolve to
-                    // "cancelled" rather than 404. Same fields the (unreachable) give-branch code
-                    // already used for this at line ~889 — this is the actually-reachable copy.
+                    // Cancel the numbered PDF too: it may already be printed or shared, so its QR must
+                    // say "cancelled" rather than show a dose that was not given.
                     if (wasGiven)
-                    {
-                        var invoiceToVoid = _db.Invoices
-                            .FirstOrDefault(i => i.DoseId == dbSchedule.DoseId
-                                              && i.ChildId == dbSchedule.ChildId
-                                              && i.DoctorId == scheduleDTO.DoctorId
-                                              && i.IsVoided == false);
-                        if (invoiceToVoid != null)
-                        {
-                            invoiceToVoid.IsVoided = true;
-                            invoiceToVoid.SupersededBy = "UNGIVEN";
-                            _db.Entry(invoiceToVoid).State = EntityState.Modified;
-                        }
-                    }
+                        DoctorUngive.CancelPrintedInvoice(_db, dbSchedule, ungivenFromDate, dbSchedule.InvoiceSubmissionId.HasValue,
+                            wholeNumber: !scheduleDTO.PaId.HasValue && !scheduleDTO.ManagerId.HasValue);
 
                     dbSchedule.IsDone = scheduleDTO.IsDone;
                     dbSchedule.GivenDate = null;
@@ -2588,7 +2563,8 @@ namespace VaccineAPI.Controllers
         [Owns(OwnerKind.Child, "ChildId")]
         [HttpPut("update-bulk-injection")]
         public Response<ScheduleDTO> UpdateBulkInjection(ScheduleDTO scheduleDTO)
-            => InOneTransaction(() => { IdentityBinding.Bind(_db, scheduleDTO); return UpdateBulkInjectionCore(scheduleDTO); }, scheduleDTO);
+            => OneUngiveAtATime(scheduleDTO, () =>
+                InOneTransaction(() => { IdentityBinding.Bind(_db, scheduleDTO); return UpdateBulkInjectionCore(scheduleDTO); }, scheduleDTO));
 
         private Response<ScheduleDTO> UpdateBulkInjectionCore(ScheduleDTO scheduleDTO)
         {
@@ -2646,9 +2622,6 @@ namespace VaccineAPI.Controllers
                                 return new Response<ScheduleDTO>(false, VisitReversal.PaUngiveAfterPaymentMsg, null);
                             }
                         }
-                        if (!scheduleDTO.PaId.HasValue && !scheduleDTO.ManagerId.HasValue
-                            && UngiveReversalGuard.DoctorUngiveWouldDeleteConfirmedInvoice(_db, checkSchedule))
-                            return new Response<ScheduleDTO>(false, UngiveReversalGuard.ConfirmedInvoiceUngiveMsg, null);
                         if (checkSchedule.UngiveCount >= 2)
                             return new Response<ScheduleDTO>(false, "One or more vaccines have already been ungiven twice. Contact the doctor.", null);
                         bool ownsGive = scheduleDTO.PaId.HasValue
@@ -2975,6 +2948,10 @@ namespace VaccineAPI.Controllers
                 }
 
                 var wasIsDone = schedule.IsDone;
+                // Read before the ungive below clears them: the invoice and its printed copy need them.
+                var ungivenAmount = schedule.Amount;
+                var ungivenDate = schedule.GivenDate;
+                var hadInvoice = schedule.InvoiceSubmissionId.HasValue;
                 if (wasIsDone && scheduleDTO.IsDone == false && schedule.GivenDate.HasValue)
                     bulkUngiven.Add((schedule, schedule.GivenDate.Value));
                 if (wasIsDone != scheduleDTO.IsDone)
@@ -3017,9 +2994,9 @@ namespace VaccineAPI.Controllers
                     schedule.PaymentCollectorPaId = null;
                     schedule.Amount = null;
                     // NOTE: InvoiceSubmissionId is intentionally NOT cleared here — the
-                    // log/delete block just below still needs to read it (both to embed the FK
-                    // into the PA-path log's Notes, and to look up the row for the doctor-path
-                    // delete). It's cleared right after that block runs instead.
+                    // block just below still needs to read it (both to embed the FK into the
+                    // PA-path log's Notes, and to find the invoice on the doctor path). It's
+                    // cleared right after that block runs instead.
                 }
 
                 // PA/Manager audit counters
@@ -3032,8 +3009,8 @@ namespace VaccineAPI.Controllers
                 }
 
                 // Same doctor/PA split as the single-dose Update() path above: the dose/stock
-                // reversal still happens instantly for either actor. Doctor ungive deletes the
-                // invoice immediately (no approval — a doctor approving their own action to
+                // reversal still happens instantly for either actor. Doctor ungive reduces or cancels
+                // the invoice immediately (no approval — a doctor approving their own action to
                 // themselves would be circular). PA ungive does NOT touch the invoice inline —
                 // it logs a pending reversal onto the doctor's existing "Pending Reversal
                 // Approvals" queue (Payment Reconciliation page), same as the single-dose path.
@@ -3046,7 +3023,7 @@ namespace VaccineAPI.Controllers
                     if (scheduleDTO.PaId.HasValue || scheduleDTO.ManagerId.HasValue)
                     {
                         // Manager ungive after payment shares PA's path — logged as a pending
-                        // reversal for the doctor to approve, NOT deleted immediately like the
+                        // reversal for the doctor to approve, NOT applied immediately like the
                         // doctor-initiated branch below. A Manager approving their own action to
                         // themselves would be exactly the circularity that branch exists to avoid
                         // for doctors, and final cash confirmation must stay doctor-only regardless.
@@ -3066,44 +3043,22 @@ namespace VaccineAPI.Controllers
                             ActionDate = DateTime.UtcNow
                         });
                     }
-                    else if (schedule.InvoiceSubmissionId.HasValue)
+                    else
                     {
-                        var invoiceToDelete2 = _db.InvoiceSubmissions
-                            .FirstOrDefault(i => i.Id == schedule.InvoiceSubmissionId.Value);
-                        if (invoiceToDelete2 != null)
-                        {
-                            var amendmentsToDelete2 = _db.InvoiceAmendments
-                                .Where(am => am.InvoiceSubmissionId == invoiceToDelete2.Id);
-                            _db.InvoiceAmendments.RemoveRange(amendmentsToDelete2);
-
-                            foreach (var linkedAssignment2 in _db.PAAssignments
-                                .Where(a => a.InvoiceSubmissionId == invoiceToDelete2.Id).ToList())
-                                linkedAssignment2.InvoiceSubmissionId = null;
-
-                            _db.InvoiceSubmissions.Remove(invoiceToDelete2);
-                        }
+                        DoctorUngive.ApplyToInvoice(_db, schedule, ungivenAmount);
+                        // Same as a single ungive: a dose that is not given has no payment, and a
+                        // leftover flag would keep the emptied visit open.
+                        schedule.IsPaymentCollected = false;
                     }
                     // Cleared after the block above, not before — the PA-path log needed to read
-                    // it into Notes, and the doctor-path delete needed it to find the row.
+                    // it into Notes, and the doctor path needed it to find the invoice.
                     schedule.InvoiceSubmissionId = null;
                 }
 
-                // Void the Invoice row immediately on ungive so the QR code on any downloaded PDF
-                // shows "INVOICE CANCELLED" rather than the original valid invoice.
+                // Cancel the numbered PDF, so its QR code does not show a dose that was not given.
                 if (scheduleDTO.IsDone == false && wasIsDone == true)
-                {
-                    var invoiceToVoid = _db.Invoices
-                        .FirstOrDefault(i => i.DoseId == schedule.DoseId
-                                          && i.ChildId == schedule.ChildId
-                                          && i.DoctorId == scheduleDTO.DoctorId
-                                          && i.IsVoided == false);
-                    if (invoiceToVoid != null)
-                    {
-                        invoiceToVoid.IsVoided = true;
-                        invoiceToVoid.SupersededBy = "UNGIVEN";
-                        _db.Entry(invoiceToVoid).State = EntityState.Modified;
-                    }
-                }
+                    DoctorUngive.CancelPrintedInvoice(_db, schedule, ungivenDate, hadInvoice,
+                        wholeNumber: !scheduleDTO.PaId.HasValue && !scheduleDTO.ManagerId.HasValue);
 
                 bool bulkBrandEntryHandled = false;
                 if (scheduleDTO.ScheduleBrands.Count > 0)
@@ -6123,6 +6078,8 @@ namespace VaccineAPI.Controllers
                 return Ok(new { IsSuccess = false, Message = "Invoice not found." });
             if (inv.DoctorId != doctorId)
                 return Ok(new { IsSuccess = false, Message = "Not authorised to confirm this invoice." });
+            if (inv.InvoiceStatus == "Cancelled")
+                return Ok(new { IsSuccess = false, Message = "This invoice was cancelled, so there is nothing to confirm. Refresh the page." });
 
             if (inv.IsConfirmedByDoctor)
             {

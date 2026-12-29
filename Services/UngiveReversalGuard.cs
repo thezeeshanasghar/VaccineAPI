@@ -53,12 +53,9 @@ namespace VaccineAPI.Services
         // A request older than this is never used to relink a dose: it is history, not a live correction.
         public static readonly TimeSpan RelinkWindow = TimeSpan.FromDays(1);
 
-        public const string ConfirmedInvoiceUngiveMsg =
-            "This dose is on an invoice the doctor already confirmed. Ungiving it would delete that confirmed invoice, so it is blocked. Adjust or refund through the invoice instead.";
-
-        // A doctor ungive of a given dose deletes the invoice the dose is linked to. For a doctor-confirmed
-        // invoice that erases a settled cash record with no trace, so it is refused. True = refuse.
-        public static bool DoctorUngiveWouldDeleteConfirmedInvoice(Context db, Schedule dose)
+        // True = the dose is given and sits on an invoice the doctor already confirmed. Used to refuse a PA or manager
+        // ungive (S0). It no longer stops the doctor: see DoctorUngive.
+        public static bool IsOnConfirmedInvoice(Context db, Schedule dose)
         {
             if (!dose.IsDone || !dose.InvoiceSubmissionId.HasValue) return false;
             var id = dose.InvoiceSubmissionId.Value;

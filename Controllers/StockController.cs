@@ -520,6 +520,7 @@ namespace VaccineAPI.Controllers
 
             var invoiceSubs = await _db.InvoiceSubmissions
                 .Where(x => x.DoctorId == ownerDoctorId
+                          && x.InvoiceStatus != "Cancelled"
                           && childIds.Contains(x.ChildId)
                           && x.InvoiceDate.Date >= from.Date
                           && x.InvoiceDate.Date <= to.Date)
@@ -1619,6 +1620,7 @@ namespace VaccineAPI.Controllers
 
         var invoiceSubs = await _db.InvoiceSubmissions
             .Where(x => x.DoctorId == ownerDoctorId
+                      && x.InvoiceStatus != "Cancelled"
                       && childIds.Contains(x.ChildId)
                       && x.InvoiceDate.Date >= from.Date
                       && x.InvoiceDate.Date <= to.Date)

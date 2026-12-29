@@ -155,6 +155,14 @@ namespace VaccineAPI.Controllers
         [HttpPatch("{id:long}/approve-reversal")]
         public ActionResult ApproveReversal(long id)
         {
+            // Same lock as an ungive: both read the invoice total, reduce it and save. Side by side, one reduction was
+            // lost, and a double tap on Approve could reduce it twice.
+            var childId = _db.PaActivityLogs.AsNoTracking().Where(l => l.Id == id).Select(l => l.PatientId).FirstOrDefault() ?? 0;
+            lock (VaccineAPI.Services.DoctorUngive.LockFor(childId)) return ApproveReversalCore(id);
+        }
+
+        private ActionResult ApproveReversalCore(long id)
+        {
             var log = _db.PaActivityLogs.FirstOrDefault(l => l.Id == id);
             if (log == null)
                 return Ok(new { IsSuccess = false, Message = "Log entry not found." });
@@ -202,12 +210,15 @@ namespace VaccineAPI.Controllers
                     if (schedule != null)
                     {
                         var reverseAmount = (schedule.Amount ?? 0) > 0 ? schedule.Amount!.Value : noteAmount;
+                        // A cancelled invoice is already off the PA's total: nothing to reduce, and it is kept as a record.
+                        if (invoiceSubmissionId > 0 && _db.InvoiceSubmissions.Any(i => i.Id == invoiceSubmissionId && i.InvoiceStatus == "Cancelled"))
+                            reverseAmount = 0;
                         schedule.IsPaymentCollected = false;
 
                         if (invoiceSubmissionId > 0)
                         {
                             var inv = _db.InvoiceSubmissions.FirstOrDefault(x => x.Id == invoiceSubmissionId);
-                            if (inv != null)
+                            if (inv != null && inv.InvoiceStatus != "Cancelled")
                             {
                                 inv.TotalAmount = Math.Max(0, inv.TotalAmount - reverseAmount);
                                 if (inv.TotalAmount == 0)

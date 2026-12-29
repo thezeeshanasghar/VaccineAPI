@@ -109,7 +109,8 @@ public class VisitReversalTests
         Assert.True(w.BulkUngive(w.Schedule1Id, w.BrandId, true, w.Schedule1Id, w.Schedule2Id).IsSuccess);
         AssertClosedAsRefusal(w, f);
         using var chk = w.NewContext();
-        Assert.False(chk.InvoiceSubmissions.Any(i => i.ChildId == w.ChildId));
+        // Kept as a cancelled record since 2026-12-28 (UNGIVE_GUARDS_SPEC.md section 4), no longer deleted.
+        Assert.Equal("Cancelled", chk.InvoiceSubmissions.Single(i => i.ChildId == w.ChildId).InvoiceStatus);
         Assert.All(chk.Schedules.Where(x => x.Id == w.Schedule1Id || x.Id == w.Schedule2Id).ToList(),
             s => { Assert.False(s.IsDone); Assert.False(s.IsPaymentCollected); Assert.Null(s.Amount); });
     }

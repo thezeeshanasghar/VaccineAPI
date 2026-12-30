@@ -727,6 +727,7 @@ namespace VaccineAPI.Controllers
             childDetailsCell.AddElement(new Paragraph($"   {childName}", FontFactory.GetFont(FontFactory.HELVETICA_BOLD, 10)));
             childDetailsCell.AddElement(new Paragraph($"   {fatherName}", FontFactory.GetFont(FontFactory.HELVETICA, 10)) { MultipliedLeading = 1.0f, SpacingBefore = 2 });
             childDetailsCell.AddElement(new Paragraph($"   {DOB}", FontFactory.GetFont(FontFactory.HELVETICA, 10)));
+            childDetailsCell.AddElement(new Paragraph($"   MR No : {ChildController.MrNumber(childDetails.Id)}", FontFactory.GetFont(FontFactory.HELVETICA_BOLD, 10)));
 
             headerTable.AddCell(childDetailsCell);
             document.Add(headerTable);

@@ -2039,7 +2039,7 @@ namespace VaccineAPI.Controllers
                 string cnic= child.CNIC;
                 document.Add(upperTable);
                 Font greenFont = FontFactory.GetFont(FontFactory.HELVETICA_BOLD, 11,new BaseColor(0, 100, 0));
-                Paragraph title = new Paragraph("IMMUNIZATION RECORD", greenFont);
+                Paragraph title = new Paragraph($"IMMUNIZATION RECORD (MR No: {MrNumber(childId)})", greenFont);
                 title.Alignment = Element.ALIGN_CENTER;
                 document.Add(title);
                 var patientTable = new PdfPTable(4) { WidthPercentage = 100 };
@@ -3371,7 +3371,8 @@ namespace VaccineAPI.Controllers
 
             upperTable.AddCell(CreateCell("", "", 2, "left", "description"));
 
-            upperTable.AddCell(CreateCell("Invoice # " + invoiceNumber, "bold", 2, "right", "description"));
+            upperTable.AddCell(CreateCell("MR No: " + MrNumber(dbChild.Id), "bold", 1, "left", "description"));
+            upperTable.AddCell(CreateCell("Invoice # " + invoiceNumber, "bold", 1, "right", "description"));
 
             document.Add(upperTable);
 
@@ -4905,7 +4906,7 @@ namespace VaccineAPI.Controllers
         // One MR number everywhere: the child id, with no year (owner, 2026-12-29). The year was the
         // print year, so it changed every January and read like a registration year. VerifyRecord and
         // AgentSearch still accept the year forms on documents printed before this.
-        private static string MrNumber(long childId) => childId.ToString();
+        internal static string MrNumber(long childId) => childId.ToString();
 
         private static bool IsTravelChild(Child child) =>
             child != null && string.Equals(child.Type, "travel", StringComparison.OrdinalIgnoreCase);
@@ -6503,6 +6504,7 @@ namespace VaccineAPI.Controllers
                 leftContent.AddCell(new PdfPCell(new Phrase(val ?? "", FitFont(val ?? ""))) { Border = Rectangle.BOX, Padding = 5 });
             }
             InfoRow("Name",     child.Name);
+            InfoRow("MR No",    MrNumber(child.Id));
             InfoRow("S/D/W of", child.FatherName ?? "");
             InfoRow("DoB",      child.DOB.ToString("dd-MM-yyyy"));
             InfoRow("City",     child.City ?? "");
@@ -6651,7 +6653,7 @@ namespace VaccineAPI.Controllers
             var altBg  = new BaseColor(249, 250, 253);
 
             // ── Header: two centred lines ────────────────────────────────────
-            doc.Add(new Paragraph("IMMUNIZATION RECORD", boldMd)
+            doc.Add(new Paragraph($"IMMUNIZATION RECORD (MR No: {MrNumber(dbChild.Id)})", boldMd)
                 { Alignment = Element.ALIGN_CENTER, SpacingAfter = 2f });
 
             var nameLine = new Paragraph { Alignment = Element.ALIGN_CENTER, SpacingAfter = 8f };
@@ -6712,13 +6714,13 @@ namespace VaccineAPI.Controllers
             {
                 var bg = rowIdx2 % 2 == 0 ? BaseColor.White : altBg;
                 PdfPCell C(string v, int rs = 1) => new PdfPCell(new Phrase(v, normSm))
-                    { Padding = 4, BackgroundColor = bg, Rowspan = rs };
+                    { Padding = 3.5f, BackgroundColor = bg, Rowspan = rs };   // 4 pushed the last empty row onto a second page
 
                 if (!emittedVaccine.Contains(row.Vaccine))
                 {
                     var span = spanCount[row.Vaccine];
                     var nameCell = new PdfPCell(new Phrase(row.Vaccine, boldSm))
-                        { Padding = 4, BackgroundColor = bg, Rowspan = span,
+                        { Padding = 3.5f, BackgroundColor = bg, Rowspan = span,
                           VerticalAlignment = Element.ALIGN_MIDDLE };
                     tbl.AddCell(nameCell);
                     emittedVaccine.Add(row.Vaccine);
@@ -6767,7 +6769,7 @@ namespace VaccineAPI.Controllers
             var altBg  = new BaseColor(249, 250, 253);
 
             // ── Header: two centred lines ────────────────────────────────────
-            doc.Add(new Paragraph("IMMUNIZATION RECORD", boldMd)
+            doc.Add(new Paragraph($"IMMUNIZATION RECORD (MR No: {MrNumber(dbChild.Id)})", boldMd)
                 { Alignment = Element.ALIGN_CENTER, SpacingAfter = 2f });
 
             var nameLine = new Paragraph { Alignment = Element.ALIGN_CENTER, SpacingAfter = 8f };

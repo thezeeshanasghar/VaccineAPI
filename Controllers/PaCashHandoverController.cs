@@ -26,82 +26,55 @@ namespace VaccineAPI.Controllers
         // takes every endpoint on this controller down. `config` is optional so unit tests can omit it.
         public PaCashHandoverController(Context db, IConfiguration config = null) { _db = db; _config = config; }
 
-        // Batch version: returns a dictionary keyed by (PaId, ClinicId)
-        // One query for collections, one for handovers — no N+1.
+        // Cash a PA still owes the doctor (owner's rule, 26 Dec 2026): the doctor's Confirm on an invoice or
+        // direct sale means the cash was received, so the PA's liability for it ends there. Held cash is
+        // therefore the UNCONFIRMED invoices and direct sales, whole amount (visit fee included), Online left
+        // out: the same payments as the "Cash invoices" list. Handovers do not enter the sum; subtracting them
+        // as well would clear the same money twice. Doses with no invoice yet are not counted (they show as
+        // "Awaiting invoice"). paIds null = every PA of these clinics.
+        private Dictionary<(long PaId, long ClinicId), decimal> HeldCash(List<long> clinicIds, List<long> paIds = null)
+        {
+            var invQuery = _db.InvoiceSubmissions.Where(i => i.PaId.HasValue
+                && i.TotalAmount > 0
+                && !i.IsConfirmedByDoctor
+                && i.InvoiceStatus != "Cancelled"
+                && (i.PaymentMode == null || i.PaymentMode != "Online")
+                && (i.ClinicId == null || clinicIds.Contains(i.ClinicId.Value)));
+            if (paIds != null) invQuery = invQuery.Where(i => paIds.Contains(i.PaId.Value));
+            var invoices = invQuery.Select(i => new { PaId = i.PaId.Value, i.ClinicId, i.ChildId, i.TotalAmount }).ToList();
+
+            // Old invoices carry no clinic: use the patient's, and only when it is one of these clinics.
+            var noClinic = invoices.Where(i => !i.ClinicId.HasValue).Select(i => i.ChildId).Distinct().ToList();
+            var childClinics = _db.Childs
+                .Where(c => noClinic.Contains(c.Id) && clinicIds.Contains(c.ClinicId))
+                .Select(c => new { c.Id, c.ClinicId }).ToList()
+                .ToDictionary(c => c.Id, c => c.ClinicId);
+            var open = invoices
+                .Where(i => i.ClinicId.HasValue || childClinics.ContainsKey(i.ChildId))
+                .Select(i => new { i.PaId, ClinicId = i.ClinicId ?? childClinics[i.ChildId], Amount = i.TotalAmount })
+                .ToList();
+
+            var saleQuery = _db.DirectSales.Where(d => d.PaymentCollectorPaId.HasValue
+                && d.PaymentMode == "Cash"
+                && d.IsPaymentApproved
+                && d.IsPaymentCollected
+                && !d.IsConfirmedByDoctor
+                && clinicIds.Contains(d.ClinicId));
+            if (paIds != null) saleQuery = saleQuery.Where(d => paIds.Contains(d.PaymentCollectorPaId.Value));
+            open.AddRange(saleQuery
+                .Select(d => new { PaId = d.PaymentCollectorPaId.Value, ClinicId = d.ClinicId, Amount = d.TotalSaleValue })
+                .ToList());
+
+            return open.GroupBy(x => (x.PaId, x.ClinicId)).ToDictionary(g => g.Key, g => g.Sum(x => x.Amount));
+        }
+
         private Dictionary<(long PaId, long ClinicId), decimal> BatchCashInHand(
             IEnumerable<(long PaId, long ClinicId)> pairs,
             List<long> clinicIds)
-        {
-            var paIds = pairs.Select(p => p.PaId).Distinct().ToList();
-
-            var collected = _db.Schedules
-                .Include(s => s.Child)
-                .Where(s => (paIds.Contains(s.GivenByPaId ?? 0) || paIds.Contains(s.PaymentCollectorPaId ?? 0))
-                         && s.IsDone == true
-                         && s.PaymentMode == "Cash"
-                         && clinicIds.Contains(s.Child.ClinicId)
-                         && s.Amount != null)
-                .GroupBy(s => new
-                {
-                    PaId     = s.PaymentCollectorPaId.HasValue ? s.PaymentCollectorPaId.Value : s.GivenByPaId.Value,
-                    ClinicId = s.Child.ClinicId
-                })
-                .Select(g => new { g.Key.PaId, g.Key.ClinicId, Total = g.Sum(s => (decimal?)s.Amount) ?? 0m })
-                .ToList();
-
-            var directCollected = _db.DirectSales
-                .Where(d => d.PaymentCollectorPaId.HasValue
-                         && paIds.Contains(d.PaymentCollectorPaId.Value)
-                         && d.PaymentMode == "Cash"
-                         && d.IsPaymentApproved == true
-                         && d.IsPaymentCollected == true
-                         && clinicIds.Contains(d.ClinicId))
-                .GroupBy(d => new { PaId = d.PaymentCollectorPaId.Value, d.ClinicId })
-                .Select(g => new { g.Key.PaId, g.Key.ClinicId, Total = g.Sum(d => (decimal?)d.TotalSaleValue) ?? 0m })
-                .ToList();
-
-            var handedOver = _db.PaCashHandovers
-                .Where(h => paIds.Contains(h.PaId) && clinicIds.Contains(h.ClinicId) && h.Status == "Confirmed")
-                .GroupBy(h => new { h.PaId, h.ClinicId })
-                .Select(g => new { g.Key.PaId, g.Key.ClinicId, Total = g.Sum(h => (decimal?)h.Amount) ?? 0m })
-                .ToList();
-
-            var result = new Dictionary<(long, long), decimal>();
-            foreach (var pair in pairs)
-            {
-                var c = collected.FirstOrDefault(x => x.PaId == pair.PaId && x.ClinicId == pair.ClinicId);
-                var d = directCollected.FirstOrDefault(x => x.PaId == pair.PaId && x.ClinicId == pair.ClinicId);
-                var h = handedOver.FirstOrDefault(x => x.PaId == pair.PaId && x.ClinicId == pair.ClinicId);
-                result[(pair.PaId, pair.ClinicId)] = (c?.Total ?? 0m) + (d?.Total ?? 0m) - (h?.Total ?? 0m);
-            }
-            return result;
-        }
+            => HeldCash(clinicIds, pairs.Select(p => p.PaId).Distinct().ToList());
 
         private decimal ComputeCashInHand(long paId, long clinicId)
-        {
-            var totalCollected = _db.Schedules
-                .Include(s => s.Child)
-                .Where(s => (s.GivenByPaId == paId || (s.PaymentCollectorPaId == paId && s.IsPaymentCollected == true))
-                         && s.IsDone == true
-                         && s.PaymentMode == "Cash"
-                         && s.Child.ClinicId == clinicId
-                         && s.Amount != null)
-                .Sum(s => (decimal?)s.Amount) ?? 0m;
-
-            var directSaleCollected = _db.DirectSales
-                .Where(d => d.PaymentCollectorPaId == paId
-                         && d.PaymentMode == "Cash"
-                         && d.IsPaymentApproved == true
-                         && d.IsPaymentCollected == true
-                         && d.ClinicId == clinicId)
-                .Sum(d => (decimal?)d.TotalSaleValue) ?? 0m;
-
-            var totalHandedOver = _db.PaCashHandovers
-                .Where(h => h.PaId == paId && h.ClinicId == clinicId && h.Status == "Confirmed")
-                .Sum(h => (decimal?)h.Amount) ?? 0m;
-
-            return totalCollected + directSaleCollected - totalHandedOver;
-        }
+            => HeldCash(new List<long> { clinicId }, new List<long> { paId }).Values.Sum();
 
         // Registration type per child for the reconciliation Type filter: regular | epiplus | travel | special.
         // EPI Plus is stored as a regular child with IsEPIDone (same convention as registration).
@@ -129,52 +102,11 @@ namespace VaccineAPI.Controllers
         }
 
         // POST /api/PaCashHandover
+        // Closed (owner, 26 Dec 2026): the doctor confirms each payment, which clears the PA, so a separate
+        // handover would change nothing. The route stays only to give old pages a clear answer.
         [HttpPost]
         public IActionResult CreateHandover([FromBody] PaCashHandoverDTO dto)
-        {
-            var alreadyPending = _db.PaCashHandovers
-                .Any(h => h.PaId == dto.PaId && h.ClinicId == dto.ClinicId && h.Status == "Pending");
-            if (alreadyPending)
-                return Ok(new { IsSuccess = false, Message = "A handover is already pending. Wait for the doctor to confirm." });
-
-            var amount = ComputeCashInHand(dto.PaId, dto.ClinicId);
-            if (amount <= 0)
-                return Ok(new { IsSuccess = false, Message = "No cash to hand over." });
-
-            var handover = new PaCashHandover
-            {
-                PaId = dto.PaId,
-                ClinicId = dto.ClinicId,
-                DoctorId = dto.DoctorId,
-                Amount = amount,
-                Status = "Pending",
-                CreatedAt = DateTime.UtcNow
-            };
-            _db.PaCashHandovers.Add(handover);
-            _db.SaveChanges();
-
-            var pa = _db.PersonalAssistant.FirstOrDefault(p => p.Id == dto.PaId);
-            var clinic = _db.Clinics.FirstOrDefault(c => c.Id == dto.ClinicId);
-
-            VaccineAPI.Services.NotifyHelper.Add(_db, "CashHandoverPending", "DOCTOR", dto.DoctorId, "Cash handover to confirm",
-                $"{(pa != null ? pa.Name : "A PA")} handed over Rs. {amount:N0}. Tap to confirm.", null, dto.ClinicId);
-            _db.SaveChanges();
-
-            var result = new PaCashHandoverDTO
-            {
-                Id = handover.Id,
-                PaId = handover.PaId,
-                PaName = pa != null ? pa.Name : "",
-                ClinicId = handover.ClinicId,
-                ClinicName = clinic != null ? clinic.Name : "",
-                DoctorId = handover.DoctorId,
-                Amount = handover.Amount,
-                Status = handover.Status,
-                CreatedAt = handover.CreatedAt,
-                CashInHand = 0
-            };
-            return Ok(new { IsSuccess = true, Message = "Handover created.", ResponseData = result });
-        }
+            => Ok(new { IsSuccess = false, Message = "Cash handovers are no longer used. The doctor confirms each payment instead." });
 
         // GET /api/PaCashHandover/pending/{doctorId}
         [HttpGet("pending/{doctorId}")]
@@ -565,14 +497,8 @@ namespace VaccineAPI.Controllers
                 .ToList();
             var clinicIds = clinics.Select(c => c.Id).ToList();
 
-            var paClinics = _db.Schedules
-                .Include(s => s.Child)
-                .Where(s => s.IsDone
-                    && s.PaymentCollectorPaId.HasValue
-                    && clinicIds.Contains(s.Child.ClinicId))
-                .Select(s => new { PaId = s.PaymentCollectorPaId.Value, s.Child.ClinicId })
-                .Distinct()
-                .ToList();
+            var held = HeldCash(clinicIds);
+            var paClinics = held.Keys.Select(k => new { k.PaId, k.ClinicId }).ToList();
 
             var paIds = paClinics.Select(x => x.PaId).Distinct().ToList();
             var paNames = _db.PersonalAssistant
@@ -580,17 +506,13 @@ namespace VaccineAPI.Controllers
                 .ToDictionary(p => p.Id, p => p.Name);
             var clinicMap = clinics.ToDictionary(c => c.Id, c => c.Name ?? "");
 
-            // Batch cash-in-hand for all pairs
-            var pairs = paClinics.Select(x => (x.PaId, x.ClinicId)).Distinct().ToList();
-            var cashInHandMap = BatchCashInHand(pairs, clinicIds);
-
             var result = paClinics
                 .Select(pc => new {
                     PaId = pc.PaId,
                     PaName = paNames.ContainsKey(pc.PaId) ? paNames[pc.PaId] : "",
                     ClinicId = pc.ClinicId,
                     ClinicName = clinicMap.ContainsKey(pc.ClinicId) ? clinicMap[pc.ClinicId] : "",
-                    PendingCash = cashInHandMap.ContainsKey((pc.PaId, pc.ClinicId)) ? cashInHandMap[(pc.PaId, pc.ClinicId)] : 0m
+                    PendingCash = held[(pc.PaId, pc.ClinicId)]
                 })
                 .Where(x => x.PendingCash > 0)
                 .OrderByDescending(x => x.PendingCash)
@@ -1379,7 +1301,7 @@ namespace VaccineAPI.Controllers
                 DirectSaleBillNo    = (string)null
             }).ToList();
 
-            // PA-collected direct-sale cash — pooled, never individually confirmed
+            // PA-collected direct-sale cash; the doctor confirms it bill by bill
             var dsQuery = _db.DirectSales
                 .Where(d => d.PaymentCollectorPaId == paId && d.PaymentMode == "Cash" && d.IsPaymentApproved == true && d.IsPaymentCollected == true);
 
@@ -1406,7 +1328,8 @@ namespace VaccineAPI.Controllers
                 }).ToList();
 
             var totalCollected = invoices.Sum(i => i.TotalAmount) + directSales.Sum(d => d.TotalSaleValue);
-            var totalConfirmed = invoices.Where(i => i.IsConfirmedByDoctor).Sum(i => i.TotalAmount);
+            var totalConfirmed = invoices.Where(i => i.IsConfirmedByDoctor).Sum(i => i.TotalAmount)
+                + directSales.Where(d => d.IsConfirmedByDoctor).Sum(d => d.TotalSaleValue);
             var adjustments    = _db.PaPayableAdjustments
                 .Where(a => a.PaId == paId)
                 .Sum(a => (decimal?)a.Amount) ?? 0;

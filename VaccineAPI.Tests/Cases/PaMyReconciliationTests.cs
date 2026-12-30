@@ -179,4 +179,133 @@ public class PaMyReconciliationTests
         Assert.Equal(200m, (decimal)d["TotalCollected"]!);
         Assert.Equal(300m, (decimal)Call(w, pa)["TotalCollected"]!);
     }
+
+    // Owner's rule, 26 Dec 2026: the doctor's Confirm ends the PA's liability for that cash.
+    private static decimal Held(StockWorld w, long paId)
+    {
+        using var db = w.NewContext();
+        var res = (OkObjectResult)new PaCashHandoverController(db).GetOutstanding(w.DoctorId);
+        var total = JObject.FromObject(res.Value!)["ResponseData"]!["Outstanding"]!
+            .Where(o => (long)o["PaId"]! == paId).Sum(o => (decimal)o["PendingCash"]!);
+        var single = (OkObjectResult)new PaCashHandoverController(db).GetCashInHand(paId, w.ClinicA);
+        Assert.Equal(total, (decimal)JObject.FromObject(single.Value!)["ResponseData"]!);   // both screens agree
+        return total;
+    }
+
+    [Fact]
+    public void Held_cash_is_unconfirmed_cash_only()
+    {
+        using var w = new StockWorld();
+        var pa = SeedPa(w);
+        Inv(w, pa, 1000, mode: "Cash");
+        Inv(w, pa, 9000, confirmed: true, mode: "Cash");
+        Inv(w, pa, 4000, mode: "Online");
+        Inv(w, pa, 5000, status: "Cancelled", mode: "Cash");
+        Inv(w, pa, 300);                                   // no mode saved: listed as cash
+        DirectSaleCash(w, pa, 200, "B-1");
+        Assert.Equal(1500m, Held(w, pa));
+    }
+
+    [Fact]
+    public void Confirming_everything_clears_the_PA()
+    {
+        using var w = new StockWorld();
+        var pa = SeedPa(w);
+        Inv(w, pa, 1000, mode: "Cash");
+        DirectSaleCash(w, pa, 200, "B-1");
+        Assert.Equal(1200m, Held(w, pa));
+        Assert.Equal(1200m, (decimal)Call(w, pa)["TotalPending"]!);
+        using (var db = w.NewContext())
+        {
+            db.BypassInventoryWriterCheck = true;
+            foreach (var i in db.InvoiceSubmissions.Where(i => i.PaId == pa)) i.IsConfirmedByDoctor = true;
+            foreach (var d in db.DirectSales.Where(d => d.PaymentCollectorPaId == pa)) d.IsConfirmedByDoctor = true;
+            db.SaveChanges();
+        }
+        Assert.Equal(0m, Held(w, pa));
+        Assert.Equal(0m, (decimal)Call(w, pa)["TotalPending"]!);
+    }
+
+    [Fact]
+    public void An_old_confirmed_handover_does_not_clear_the_cash_twice()
+    {
+        using var w = new StockWorld();
+        var pa = SeedPa(w);
+        Inv(w, pa, 1000, mode: "Cash");
+        using (var db = w.NewContext())
+        {
+            db.PaCashHandovers.Add(new PaCashHandover { PaId = pa, ClinicId = w.ClinicA, DoctorId = w.DoctorId,
+                Amount = 700, Status = "Confirmed", CreatedAt = DateTime.UtcNow });
+            db.SaveChanges();
+        }
+        Assert.Equal(1000m, Held(w, pa));
+    }
+
+    [Fact]
+    public void Invoice_without_a_clinic_uses_the_patients_clinic()
+    {
+        using var w = new StockWorld();
+        var pa = SeedPa(w);
+        var id = Inv(w, pa, 800, mode: "Cash");
+        long childClinic;
+        using (var db = w.NewContext())
+        {
+            db.InvoiceSubmissions.Single(i => i.Id == id).ClinicId = null;
+            db.SaveChanges();
+            childClinic = db.Childs.Single(c => c.Id == w.ChildId).ClinicId;
+        }
+        using var db2 = w.NewContext();
+        var res = (OkObjectResult)new PaCashHandoverController(db2).GetOutstanding(w.DoctorId);
+        var row = JObject.FromObject(res.Value!)["ResponseData"]!["Outstanding"]!.Single(o => (long)o["PaId"]! == pa);
+        Assert.Equal(childClinic, (long)row["ClinicId"]!);
+        Assert.Equal(800m, (decimal)row["PendingCash"]!);
+    }
+
+    // The web card adds up the payment rows itself once a date or type filter is on. Its rule (VacDoc
+    // payment-reconciliation-panel isHeldCash) is repeated here: both ways must give the same total.
+    [Fact]
+    public void Payment_rows_add_up_to_the_same_held_cash()
+    {
+        using var w = new StockWorld();
+        var pa = SeedPa(w);
+        Inv(w, pa, 1000, mode: "Cash");
+        Inv(w, pa, 9000, confirmed: true, mode: "Cash");
+        Inv(w, pa, 4000, mode: "Online");
+        Inv(w, pa, 5000, status: "Cancelled", mode: "Cash");
+        Inv(w, pa, 300);                                   // no mode saved
+        DirectSaleCash(w, pa, 200, "B-1");
+        DirectSaleCash(w, pa, 700, "B-2");
+        DirectSaleCash(w, pa, 60, "B-3");
+        using (var db = w.NewContext())
+        {
+            db.BypassInventoryWriterCheck = true;
+            db.DirectSales.Single(d => d.SaleBillNo == "B-2").IsConfirmedByDoctor = true;
+            var notPaidYet = db.DirectSales.Single(d => d.SaleBillNo == "B-3");
+            notPaidYet.IsPaymentCollected = false; notPaidYet.IsPaymentApproved = false;
+            db.SaveChanges();
+        }
+        using var db2 = w.NewContext();
+        var res = (OkObjectResult)new PaCashHandoverController(db2).GetReconciliation(w.DoctorId);
+        var rows = JObject.FromObject(res.Value!)["ResponseData"]!.Where(r => (long?)r["PaId"] == pa && !(bool)r["IsConfirmed"]!);
+        var fromRows = rows.Where(r =>
+                ((string)r["RowType"]! == "Invoice" && (string)r["PaymentMode"]! != "Online")
+                || ((string)r["RowType"]! == "DirectSale" && (string)r["PaymentMode"]! == "Cash"))
+            .Sum(r => (decimal)r["Amount"]!);
+        Assert.Equal(1500m, fromRows);
+        Assert.Equal(fromRows, Held(w, pa));
+    }
+
+    [Fact]
+    public void New_handovers_are_refused()
+    {
+        using var w = new StockWorld();
+        var pa = SeedPa(w);
+        Inv(w, pa, 1000, mode: "Cash");
+        using var db = w.NewContext();
+        var res = (OkObjectResult)new PaCashHandoverController(db).CreateHandover(
+            new VaccineAPI.ModelDTO.PaCashHandoverDTO { PaId = pa, ClinicId = w.ClinicA, DoctorId = w.DoctorId });
+        Assert.False((bool)JObject.FromObject(res.Value!)["IsSuccess"]!);
+        Assert.Empty(db.PaCashHandovers.ToList());
+        Assert.Equal(1000m, Held(w, pa));
+    }
 }

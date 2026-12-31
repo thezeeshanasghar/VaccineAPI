@@ -348,31 +348,10 @@ namespace VaccineAPI.Controllers
 
                     foreach (var s in schedules)
                     {
-                        if (inventoryEnabled && s.IsDone == true && s.BrandId.HasValue)
-                        {
-                            var brandInventory = _db.BrandAmounts
-                                .Where(b => b.BrandId == s.BrandId && b.DoctorId == doctorId && b.ClinicId == childClinicId)
-                                .FirstOrDefault();
-
-                            if (brandInventory == null)
-                            {
-                                // Never silently drop a stock restore — that leaves the dose
-                                // reversed with nothing credited back, a permanent invisible gap.
-                                await tx.RollbackAsync();
-                                return Ok(new
-                                {
-                                    IsSuccess = false,
-                                    Message = $"Inventory row not found for brand {s.BrandId} at clinic {childClinicId} — cannot safely reset schedule {s.Id}."
-                                });
-                            }
-
-                            _inventory.UnadministerSync(doctorId, childClinicId, s.BrandId.Value, s.Id, s.GivenDate ?? Pkt.Today(), paId);
-                        }
-                        else if (!inventoryEnabled && s.IsDone == true && s.BrandId.HasValue && _inventory.HasLiveGive(s.Id))
-                        {
-                            // Inventory was switched off after this dose consumed stock: still reverse it.
-                            _inventory.UnadministerSync(doctorId, childClinicId, s.BrandId.Value, s.Id, s.GivenDate ?? Pkt.Today(), paId);
-                        }
+                        // Put the unit back onto the batch it came from (the give's own ledger row says which),
+                        // also when inventory was switched off after the dose took it.
+                        if (s.IsDone == true && s.BrandId.HasValue && (inventoryEnabled || _inventory.HasLiveGive(s.Id)))
+                            _inventory.UnadministerSync(doctorId, childClinicId, s.BrandId.Value, s.Id, Pkt.Today(), paId);
 
                         // This dose was given, which (for an infinite/repeating vaccine like Flu)
                         // already inserted a brand-new future Schedule row dated GivenDate+MinGap.
@@ -474,7 +453,7 @@ namespace VaccineAPI.Controllers
                         $"{removedKid?.Name ?? "A patient"} was removed from your assignments by the doctor.", assignment.ChildId, assignment.ClinicId);
                 }
 
-                await _db.SaveChangesAsync();
+                await _inventory.SaveDoseAsync();   // a FullReset puts units back
                 await tx.CommitAsync();
                 return Ok(new { IsSuccess = true });
             }

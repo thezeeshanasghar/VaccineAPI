@@ -103,10 +103,10 @@ namespace VaccineAPI.Services
         }
 
         // Puts every consumed unit back (ledger Unadminister on the give's own batch) and cancels the
-        // child's assignments that carry no invoice. Caller saves. Invoices and payments are untouched.
-        public static void Reverse(Context db, Child child, Footprint fp, bool restoreStock = true)
+        // child's assignments that carry no invoice. Caller saves with `inv.SaveAndAssert()` inside a transaction.
+        // Invoices and payments are untouched.
+        public static void Reverse(Context db, Child child, Footprint fp, InventoryTransactionService inv, bool restoreStock = true)
         {
-            var inv = new InventoryTransactionService(db);
             foreach (var d in fp.GivenDoses.Where(d => restoreStock && d.ConsumedStock))
             {
                 var s = db.Schedules.First(x => x.Id == d.ScheduleId);

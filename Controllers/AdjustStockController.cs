@@ -87,6 +87,9 @@ namespace VaccineAPI.Controllers
                 return Ok(new { IsSuccess = false, Message = "A reason is required" });
             if (dto.Quantity <= 0)
                 return Ok(new { IsSuccess = false, Message = "Quantity must be greater than 0" });
+            var tooMany = InventoryTransactionService.OverLimit(new[] { dto.Quantity });
+            if (tooMany != null)
+                return Ok(new { IsSuccess = false, Message = tooMany });
 
             var replay = Idempotency.TryReplay(_db, dto.DoctorId, dto.ClientRequestId, "adjuststock.writeoff");
             if (replay != null) return replay;
@@ -147,6 +150,9 @@ namespace VaccineAPI.Controllers
                 return Ok(new { IsSuccess = false, Message = "Brand is required" });
             if (dto.Quantity <= 0)
                 return Ok(new { IsSuccess = false, Message = "Quantity must be greater than 0" });
+            var tooMany = InventoryTransactionService.OverLimit(new[] { dto.Quantity });
+            if (tooMany != null)
+                return Ok(new { IsSuccess = false, Message = tooMany });
             if (dto.Type != "Increase" && dto.Type != "Loss")
                 return Ok(new { IsSuccess = false, Message = "Type must be Increase or Loss" });
             if (string.IsNullOrWhiteSpace(dto.BatchLot))
@@ -198,7 +204,7 @@ namespace VaccineAPI.Controllers
                 await _db.SaveChangesAsync(); // need row.Id for the ledger SourceId
 
                 InventoryOperationResult result = dto.Type == "Loss"
-                    ? await _inventory.AdjustLoss(dto.DoctorId, dto.ClinicId, dto.BrandId, dto.Quantity, row.Id, dto.BatchLot, dto.Date)
+                    ? await _inventory.AdjustLoss(dto.DoctorId, dto.ClinicId, dto.BrandId, dto.Quantity, row.Id, dto.BatchLot, dto.Date, dto.ExpiryDate)
                     : await _inventory.AdjustIncrease(dto.DoctorId, dto.ClinicId, dto.BrandId, dto.Quantity, dto.Price, row.Id, dto.BatchLot, dto.ExpiryDate, dto.Date);
 
                 if (!result.IsSuccess)

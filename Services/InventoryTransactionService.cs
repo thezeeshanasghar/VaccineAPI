@@ -47,13 +47,30 @@ namespace VaccineAPI.Services
         // When true, a failed invariant check throws (tests, and prod once legacy drift is cleaned).
         // When false it is only reported through OnInvariantViolation.
         public static bool StrictInvariants { get; set; } = false;
+        // When true (default), a request that would make a batch and its ledger disagree by a DIFFERENT amount
+        // than before it started is refused. A difference that was already there is only reported, so a batch
+        // with old damage can still be given, ungiven, sold and corrected.
+        public static bool RefuseNewDrift { get; set; } = true;
         public static Action<string>? OnInvariantViolation { get; set; }
 
         // Expired-stock exclusion from FEFO. ON (owner decision 2026-10-08): an expired batch is never
         // given. Expiry is the LAST usable day, judged against the dose's given date.
         public static bool ExcludeExpiredFromFefo { get; set; } = true;
 
-        private readonly List<Stock> _touchedStocks = new List<Stock>();
+        // Most units one line of a stock entry may hold (owner decision 2026-12-31): anything above is a typing mistake.
+        public const int MaxUnitsPerLine = 5000;
+
+        // The message to show when a quantity is above the limit, or null when all are fine.
+        public static string? OverLimit(IEnumerable<int> quantities)
+        {
+            int most = quantities.DefaultIfEmpty(0).Max();
+            return most <= MaxUnitsPerLine ? null
+                : $"Quantity {most} is more than the {MaxUnitsPerLine} units allowed on one line. Nothing was saved. Check the number.";
+        }
+
+        // Every batch this operation changes -> (stored - ledger) before the first change.
+        private readonly Dictionary<Stock, int> _touchedStocks =
+            new Dictionary<Stock, int>(System.Collections.Generic.ReferenceEqualityComparer.Instance);
         private readonly Dictionary<(long brand, long doctor, long clinic), int> _touchedPairs =
             new Dictionary<(long, long, long), int>();
 
@@ -73,6 +90,7 @@ namespace VaccineAPI.Services
             if (delta < 0 && s.Quantity + delta < 0)
                 throw new InventoryInvariantException(
                     $"Batch {s.Id} ({s.BatchLot}) holds {s.Quantity} unit(s); cannot remove {-delta}.");
+            Touch(s);
             s.Quantity += delta;
             if (receipt) s.OriginalQuantity += delta;
             // Units can never exceed what was purchased: a unit restored onto a batch whose purchased
@@ -82,9 +100,20 @@ namespace VaccineAPI.Services
             _db.MarkInventoryWrite(s);
             if (s.Id != 0 && _db.Entry(s).State == EntityState.Unchanged)
                 _db.Entry(s).State = EntityState.Modified;
-            if (!_touchedStocks.Contains(s)) _touchedStocks.Add(s);
             var key = (s.BrandId, doctorId, clinicId);
             _touchedPairs[key] = (_touchedPairs.TryGetValue(key, out var d) ? d : 0) + delta;
+        }
+
+        // Call before the first change to a batch. Both numbers are the saved ones (the value last read from or
+        // written to the database, not the pending one), so rows this request has not saved yet do not count.
+        private void Touch(Stock s)
+        {
+            if (_touchedStocks.ContainsKey(s)) return;
+            var entry = _db.Entry(s);
+            if (s.Id == 0 || entry.State == EntityState.Added) { _touchedStocks[s] = 0; return; }
+            int stored = entry.Property(x => x.Quantity).OriginalValue;
+            int ledger = _db.InventoryTransactions.Where(t => t.StockId == s.Id).Sum(t => (int?)t.QuantityDelta) ?? 0;
+            _touchedStocks[s] = stored - ledger;
         }
 
         private static bool BelongsToClinic(Stock s, long clinicId) =>
@@ -125,12 +154,20 @@ namespace VaccineAPI.Services
                             consumesStock: false,
                             decisionReason: $"BA_REPROJECTED {before}->{sum} (movement {kv.Value})");
                 }
+                // Units moved but the counter already showed the right number: still take its concurrency token,
+                // so a second request that projected the same counter is told to retry.
+                else if (kv.Value != 0 && _db.Entry(ba).State == EntityState.Unchanged)
+                {
+                    _db.MarkInventoryWrite(ba);
+                    _db.Entry(ba).State = EntityState.Modified;
+                }
             }
             _touchedPairs.Clear();
         }
 
-        // Flush + verify. Use in place of SaveChanges. Absolute check per touched batch:
-        // Stock.Quantity must equal the sum of that batch's ledger rows.
+        // Flush + verify. Use in place of SaveChanges, inside the request's transaction. Per touched batch,
+        // Stock.Quantity must equal the sum of that batch's ledger rows. A difference this request caused is
+        // refused (RefuseNewDrift); a difference that was already there is reported (StrictInvariants refuses it too).
         public async Task SaveAndAssertAsync()
         {
             await _db.SaveChangesAsync();
@@ -143,31 +180,69 @@ namespace VaccineAPI.Services
             AssertTouchedBatches();
         }
 
-        private void AssertTouchedBatches()
+        // The same check for giving, ungiving and correcting a dose. What was done to the patient is always
+        // recorded and a doctor's ungive is never blocked, so a disagreement is reported here, not refused
+        // (only StrictInvariants still refuses it: that switch is for the tests, keep it off on live).
+        public void SaveDose()
         {
-            var ids = _touchedStocks.Where(s => s.Id != 0).Select(s => s.Id).Distinct().ToList();
+            _db.SaveChanges();
+            AssertTouchedBatches(refuse: false);
+        }
+
+        public async Task SaveDoseAsync()
+        {
+            await _db.SaveChangesAsync();
+            AssertTouchedBatches(refuse: false);
+        }
+
+        private void AssertTouchedBatches(bool refuse = true)
+        {
+            var before = new Dictionary<int, int>();
+            foreach (var kv in _touchedStocks.Where(kv => kv.Key.Id != 0)) before[kv.Key.Id] = kv.Value;
             _touchedStocks.Clear();
-            if (ids.Count == 0) return;
+            if (before.Count == 0) return;
+            var ids = before.Keys.ToList();
             var sums = _db.InventoryTransactions.Where(t => t.StockId != null && ids.Contains(t.StockId.Value))
                 .GroupBy(t => t.StockId).Select(g => new { Id = g.Key, Sum = g.Sum(x => x.QuantityDelta) })
                 .ToList().ToDictionary(x => x.Id!.Value, x => x.Sum);
             foreach (var s in _db.Stocks.AsNoTracking().Where(s => ids.Contains(s.Id)).ToList())
             {
                 int ledger = sums.TryGetValue(s.Id, out var v) ? v : 0;
-                if (ledger != s.Quantity)
-                {
-                    var msg = $"INV1 batch {s.Id} ({s.BatchLot}): Stock.Quantity={s.Quantity} but its ledger rows sum to {ledger}.";
-                    OnInvariantViolation?.Invoke(msg);
-                    if (StrictInvariants) throw new InventoryInvariantException(msg);
-                }
+                int drift = s.Quantity - ledger;
+                if (drift == 0) continue;
+                bool isNew = drift != before[s.Id];
+                var msg = $"INV1 batch {s.Id} ({s.BatchLot}): Stock.Quantity={s.Quantity} but its ledger rows sum to {ledger}"
+                    + (isNew ? $". NEW: the difference was {before[s.Id]} before this request." : " (already so before this request).");
+                OnInvariantViolation?.Invoke(msg);
+                if (StrictInvariants || (refuse && isNew && RefuseNewDrift)) throw new InventoryInvariantException(msg);
             }
         }
+
+        // A row that moves units moves them on the shelf now, so it may not be dated before the clinic's stock
+        // reset: the reports start there and would never show it, while the shelf does. The document (bill,
+        // adjustment, sale) keeps its own date. Exception: a batch whose own receipt is already dated before the
+        // reset is outside the reports, so taking that receipt back has to stay outside them too.
+        private readonly Dictionary<long, DateTime?> _periodStarts = new Dictionary<long, DateTime?>();
+        private DateTime? PeriodStart(long clinicId)
+        {
+            if (!_periodStarts.TryGetValue(clinicId, out var start))
+                _periodStarts[clinicId] = start = _db.Clinics.Where(c => c.Id == clinicId).Select(c => c.StockPeriodStart).FirstOrDefault()?.Date;
+            return start;
+        }
+
+        private bool ReceivedBefore(int stockId, DateTime day) =>
+            _db.InventoryTransactions.Any(t => t.StockId == stockId && t.QuantityDelta > 0 && t.EventDate < day
+                && (t.SourceType == InventoryTransactionType.Purchase || t.SourceType == InventoryTransactionType.TransferIn
+                    || t.SourceType == InventoryTransactionType.OpeningBalance || t.SourceType == InventoryTransactionType.AdjustIncrease
+                    || t.SourceType == InventoryTransactionType.MigrationBackfill));
 
         private InventoryTransaction Log(long doctorId, long clinicId, long brandId, int? stockId, string? batchLot,
             DateTime? expiry, int quantityDelta, decimal? unitCost, InventoryTransactionType sourceType,
             long sourceId, DateTime eventDate, long? createdByPaId = null,
             bool consumesStock = true, string? decisionReason = null, long? reversesTransactionId = null)
         {
+            if (quantityDelta != 0 && PeriodStart(clinicId) is DateTime start && eventDate.Date < start
+                && !(stockId.HasValue && ReceivedBefore(stockId.Value, start))) eventDate = start;
             var row = new InventoryTransaction
             {
                 DoctorId = doctorId,
@@ -219,6 +294,11 @@ namespace VaccineAPI.Services
         // Lot identity for ordering: trimmed BatchLot + expiry day.
         public static string LotKey(Stock s) =>
             (s.BatchLot ?? "").Trim() + "|" + (s.Expiry.HasValue ? s.Expiry.Value.ToString("yyyy-MM-dd") : "");
+
+        // Same lot text the way the database compares it: ignoring case and surrounding spaces. A plain ==
+        // disagrees with MySQL, and a bill edit that used both took the units off and never put them back.
+        public static bool SameLot(string? a, string? b) =>
+            string.Equals((a ?? "").Trim(), (b ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
 
         // The one draw order (BATCH_USE_FIRST_SPEC §2, v2): the doctor's pinned lot first (it beats
         // an earlier expiry), then FEFO — expiry day (undated last) → smaller lot total → older lot →
@@ -346,11 +426,16 @@ namespace VaccineAPI.Services
         // A line only merges into a row already belonging to THIS bill (two identical lines in one
         // request); it never merges into another bill's row.
         public async Task<Stock> PostPurchaseLine(long doctorId, long clinicId, int billId, long brandId,
-            int quantity, decimal stockAmount, string? batchLot, DateTime? expiry, DateTime billDate)
+            int quantity, decimal stockAmount, string? batchLot, DateTime? expiry, DateTime billDate,
+            ICollection<Stock>? beingRemoved = null)
         {
-            var stock = await _db.Stocks
-                .Where(s => s.BrandId == brandId && s.BillId == billId && s.BatchLot == batchLot && s.Expiry == expiry)
-                .FirstOrDefaultAsync();
+            batchLot = batchLot?.Trim();
+            // The lot is compared here, not in SQL, so this always agrees with EditBillLines. A batch the same
+            // edit is about to remove is never merged into.
+            var stock = (await _db.Stocks
+                .Where(s => s.BrandId == brandId && s.BillId == billId && s.Expiry == expiry)
+                .OrderBy(s => s.Id).ToListAsync())
+                .FirstOrDefault(s => SameLot(s.BatchLot, batchLot) && (beingRemoved == null || !beingRemoved.Contains(s)));
             if (stock == null)
                 stock = NewBatch(brandId, clinicId, billId, stockAmount, batchLot, expiry);
 
@@ -377,10 +462,10 @@ namespace VaccineAPI.Services
         {
             // Identical lines in one request are ONE batch (same rule as Create): merge their quantities.
             lines = lines
-                .GroupBy(l => l.StockId.HasValue ? "S" + l.StockId.Value : $"K{l.BrandId}|{l.BatchLot}|{l.Expiry:O}")
+                .GroupBy(l => l.StockId.HasValue ? "S" + l.StockId.Value : $"K{l.BrandId}|{l.BatchLot?.Trim()}|{l.Expiry:O}")
                 .Select(g => new BillLineDTO
                 {
-                    StockId = g.First().StockId, BrandId = g.First().BrandId, BatchLot = g.First().BatchLot,
+                    StockId = g.First().StockId, BrandId = g.First().BrandId, BatchLot = g.First().BatchLot?.Trim()!,
                     Expiry = g.First().Expiry, UnitPrice = g.First().UnitPrice, Quantity = g.Sum(x => x.Quantity)
                 }).ToList();
 
@@ -398,12 +483,40 @@ namespace VaccineAPI.Services
                 if (st != null) pool.Remove(st);
                 plan.Add((line, st));
             }
+            // Exact text first, so two lots that differ only by case keep their own lines; then the way the
+            // database compares, so retyping "ab1" as "AB1" renames the batch instead of replacing it.
+            var unmatched = new List<BillLineDTO>();
             foreach (var line in lines.Where(l => !l.StockId.HasValue))
             {
                 var st = pool.FirstOrDefault(s => s.BrandId == line.BrandId && s.BatchLot == line.BatchLot && s.Expiry == line.Expiry);
+                if (st == null) { unmatched.Add(line); continue; }
+                pool.Remove(st);
+                plan.Add((line, st));
+            }
+            foreach (var line in unmatched)
+            {
+                var st = pool.FirstOrDefault(s => s.BrandId == line.BrandId && SameLot(s.BatchLot, line.BatchLot) && s.Expiry == line.Expiry);
                 if (st != null) pool.Remove(st);
                 plan.Add((line, st));
             }
+
+            // Units that arrived by a stock transfer left another clinic's shelf. Changing or removing them here
+            // would create or destroy units without touching the clinic they came from.
+            var billStockIds = bill.Stocks.Select(s => (int?)s.Id).ToList();
+            var transferredIds = _db.InventoryTransactions
+                .Where(t => t.SourceType == InventoryTransactionType.TransferIn && billStockIds.Contains(t.StockId))
+                .Select(t => t.StockId!.Value).ToList();
+            var changedTransfer = plan.Where(p => p.stock != null && p.line.Quantity != p.stock.OriginalQuantity).Select(p => p.stock!)
+                .Concat(pool.Where(s => s.OriginalQuantity > 0)).FirstOrDefault(s => transferredIds.Contains(s.Id));
+            if (changedTransfer != null)
+                return InventoryOperationResult.Fail(
+                    $"Batch {changedTransfer.BatchLot} came from a stock transfer, so its quantity cannot be changed or removed on this bill. Undo the transfer, or use Adjust Stock.");
+
+            // More stock from the other clinic is a new transfer (owner decision 2026-12-31): a line added here would
+            // be units that no clinic sent.
+            if (transferredIds.Count > 0 && plan.Any(p => p.stock == null))
+                return InventoryOperationResult.Fail(
+                    "This bill was made by a stock transfer, so no line can be added to it. Make a new transfer for the extra stock.");
 
             // ---- validate everything before touching anything
             foreach (var (line, st) in plan)
@@ -428,7 +541,7 @@ namespace VaccineAPI.Services
                 if (st == null)
                 {
                     await PostPurchaseLine(bill.DoctorId, bill.ClinicId, bill.Id, line.BrandId, line.Quantity,
-                        stockAmount, line.BatchLot, line.Expiry, billDate);
+                        stockAmount, line.BatchLot, line.Expiry, billDate, pool);
                     continue;
                 }
 
@@ -490,10 +603,10 @@ namespace VaccineAPI.Services
                 InventoryTransactionType.SplitConsumed, newBill.Id, billDate, decisionReason: $"CONSUMED_ON_BILL_{originalBillId}");
 
             // Re-base the original line's purchased quantity to what is left (receipt bookkeeping only).
+            Touch(stock);
             stock.OriginalQuantity = stock.Quantity;
             _db.MarkInventoryWrite(stock);
             _db.Entry(stock).State = EntityState.Modified;
-            if (!_touchedStocks.Contains(stock)) _touchedStocks.Add(stock);
             Log(doctorId, clinicId, stock.BrandId, stock.Id, stock.BatchLot, stock.Expiry, 0, stock.StockAmount,
                 InventoryTransactionType.SplitConsumed, originalBillId, billDate, consumesStock: false,
                 decisionReason: $"SPLIT_TO_BILL_{newBill.Id}:{consumed}");
@@ -567,8 +680,7 @@ namespace VaccineAPI.Services
             ApplyDelta(stock, quantity, receipt: true, doctorId, clinicId);
             await _db.SaveChangesAsync(); // need the Id for the ledger row
 
-            ba.NeedsReconcile = false;
-            _db.MarkInventoryWrite(ba);
+            RefreshNeedsReconcile(doctorId, new[] { (brandId, clinicId) });
             Log(doctorId, clinicId, brandId, stock.Id, batchLot, expiry, quantity, unitCost,
                 InventoryTransactionType.OpeningBalance, stock.Id, eventDate);
             ProjectTouched();
@@ -581,9 +693,10 @@ namespace VaccineAPI.Services
 
         // ----- Adjust Stock: Loss (AdjustStockController.Create, Type == "Loss") -----
         // Draws the quantity from the batches of the named lot, earliest expiry first, one ledger
-        // row per batch drawn.
+        // row per batch drawn. An expiry given by the user narrows the choice when it matches (as in
+        // PlanLotDraw), so the loss comes off the batch that was picked.
         public async Task<InventoryOperationResult> AdjustLoss(long doctorId, long clinicId, long brandId,
-            int quantity, long adjustStockId, string batchLot, DateTime eventDate)
+            int quantity, long adjustStockId, string batchLot, DateTime eventDate, DateTime? expiry = null)
         {
             var ba = await _db.BrandAmounts.FirstOrDefaultAsync(x =>
                 x.BrandId == brandId && x.DoctorId == doctorId && x.ClinicId == clinicId);
@@ -595,6 +708,8 @@ namespace VaccineAPI.Services
             var lotRows = UsableBatches(brandId, clinicId).Where(s => s.BatchLot == batchLot).ToList();
             if (lotRows.Count == 0)
                 return InventoryOperationResult.Fail("Batch not found or has no remaining stock");
+            if (expiry.HasValue && lotRows.Any(s => s.Expiry?.Date == expiry.Value.Date))
+                lotRows = lotRows.Where(s => s.Expiry?.Date == expiry.Value.Date).ToList();
             int available = lotRows.Sum(s => s.Quantity);
             if (quantity > available)
                 return InventoryOperationResult.Fail($"Cannot reduce more than available quantity ({available}) in this batch");
@@ -931,18 +1046,30 @@ namespace VaccineAPI.Services
             });
         }
 
-        // The newest Administer row of a schedule that has not been reversed yet.
-        private InventoryTransaction? LatestUnreversedGive(long scheduleId)
+        // The give of a dose that can still be undone, or null. Only the NEWEST give row counts, and any later
+        // ungive of the same dose finishes it. Code before 9d41cfb (30 Sep 2026) wrote ungives with no link to
+        // the give, so looking at links alone called those gives "not reversed" and an older unit came back twice.
+        private InventoryTransaction? LatestUnreversedGive(long scheduleId) =>
+            LiveGives(new[] { scheduleId }).TryGetValue(scheduleId, out var g) ? g : null;
+
+        public Dictionary<long, InventoryTransaction> LiveGives(ICollection<long> scheduleIds)
         {
-            var gives = _db.InventoryTransactions
-                .Where(t => t.SourceType == InventoryTransactionType.Administer && t.SourceId == scheduleId)
-                .OrderByDescending(t => t.Id).ToList();
-            if (gives.Count == 0) return null;
-            var ids = gives.Select(g => (long?)g.Id).ToList();
-            var reversed = _db.InventoryTransactions
-                .Where(t => t.ReversesTransactionId != null && ids.Contains(t.ReversesTransactionId))
-                .Select(t => t.ReversesTransactionId).ToList();
-            return gives.FirstOrDefault(g => !reversed.Contains(g.Id));
+            var rows = _db.InventoryTransactions
+                .Where(t => scheduleIds.Contains(t.SourceId)
+                    && (t.SourceType == InventoryTransactionType.Administer || t.SourceType == InventoryTransactionType.Unadminister))
+                .ToList();
+            var live = new Dictionary<long, InventoryTransaction>();
+            foreach (var dose in rows.GroupBy(t => t.SourceId))
+            {
+                var give = dose.Where(t => t.SourceType == InventoryTransactionType.Administer).OrderByDescending(t => t.Id).FirstOrDefault();
+                if (give == null) continue;
+                // These two say "there was nothing on a batch to undo": they never finished a give.
+                bool undone = dose.Any(t => t.SourceType == InventoryTransactionType.Unadminister
+                    && (t.ReversesTransactionId == give.Id
+                        || (t.Id > give.Id && t.DecisionReason != "NO_ORIGINAL_MOVEMENT" && t.DecisionReason != "PENDING_VOIDED")));
+                if (!undone) live[dose.Key] = give;
+            }
+            return live;
         }
 
         // The clinic the live stock-consuming give of this dose was booked against (from its ledger
@@ -961,8 +1088,23 @@ namespace VaccineAPI.Services
         {
             if (_db.UnbatchedUses.Any(u => u.ScheduleId == scheduleId && u.ActiveScheduleKey != null)) return true;
             var g = LatestUnreversedGive(scheduleId);
-            return g != null && g.ConsumesStock;
+            return g != null && ReturnsStock(g);
         }
+
+        // Undoing this give puts a unit back: it took one, and the shelf was not counted again since (a give from
+        // before the clinic's stock reset is closed history).
+        public bool ReturnsStock(InventoryTransaction give) => give.ConsumesStock && !BeforeReset(give);
+
+        private bool BeforeReset(InventoryTransaction give) =>
+            PeriodStart(give.ClinicId) is DateTime start && give.EventDate.Date < start;
+
+        // docs/stock/repair_stock_2026_12_31.sql: a RepairNoBatch row (SourceId = the give's row) offsets a give that
+        // was on no batch; a RepairUndo row (SourceId = the repair row) cancels that again.
+        private const string RepairNoBatch = "REPAIR_NO_BATCH", RepairUndo = "REPAIR_UNDO";
+        private bool NoBatchGiveSettled(long giveRowId) => _db.InventoryTransactions.Any(r =>
+            r.SourceType == InventoryTransactionType.MigrationCorrection && r.SourceId == giveRowId && r.DecisionReason == RepairNoBatch
+            && !_db.InventoryTransactions.Any(u => u.SourceType == InventoryTransactionType.MigrationCorrection
+                && u.SourceId == r.Id && u.DecisionReason == RepairUndo));
 
         // Ungive MIRRORS the give (§6.5) using the give's own ledger row: same batch, same clinic.
         //   pending unbatched use  -> voided, no stock effect
@@ -1001,22 +1143,32 @@ namespace VaccineAPI.Services
                 return;
             }
 
-            if (!giveRow.ConsumesStock)
+            // Undone on the day it was recorded for, so that day's report is corrected (callers have already
+            // cleared the dose's own date by now). A give from before the stock reset is closed history: the shelf
+            // was counted after it, so no unit comes back (PA/doctor are told so before they confirm).
+            bool beforeReset = BeforeReset(giveRow);
+            eventDate = beforeReset ? Pkt.Today() : giveRow.EventDate.Date;
+            brandId = giveRow.BrandId;
+
+            if (!giveRow.ConsumesStock || beforeReset)
             {
-                Log(doctorId, clinicId, brandId, null, null, null, 0, null,
+                Log(giveRow.DoctorId, giveRow.ClinicId, brandId, null, null, null, 0, null,
                     InventoryTransactionType.Unadminister, scheduleId, eventDate, createdByPaId,
-                    consumesStock: false, decisionReason: giveRow.DecisionReason, reversesTransactionId: giveRow.Id);
+                    consumesStock: false, decisionReason: giveRow.ConsumesStock ? InventoryDecisionReason.PrePeriod : giveRow.DecisionReason,
+                    reversesTransactionId: giveRow.Id);
                 return;
             }
 
             if (giveRow.StockId == null)
             {
-                // Legacy unbatched give (ledger -1, no batch). Offset the ledger; no batch to restore.
+                // Legacy unbatched give (ledger -1, no batch). Offset the ledger; no batch to restore. The stock
+                // repair of 2026-12-31 already offset some of these: then only the ungive itself is recorded.
+                bool settled = NoBatchGiveSettled(giveRow.Id);
                 giveRow.ReconciledByTransactionId = null;
                 _db.MarkInventoryWrite(giveRow);
-                Log(giveRow.DoctorId, giveRow.ClinicId, brandId, null, null, null, -giveRow.QuantityDelta, null,
+                Log(giveRow.DoctorId, giveRow.ClinicId, brandId, null, null, null, settled ? 0 : -giveRow.QuantityDelta, null,
                     InventoryTransactionType.Unadminister, scheduleId, eventDate, createdByPaId,
-                    reversesTransactionId: giveRow.Id);
+                    consumesStock: !settled, decisionReason: settled ? RepairNoBatch : null, reversesTransactionId: giveRow.Id);
                 return;
             }
 

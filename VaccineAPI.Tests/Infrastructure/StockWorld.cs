@@ -16,14 +16,15 @@ namespace VaccineAPI.Tests.Infrastructure;
 /// </summary>
 public sealed class StockWorld : IDisposable
 {
-    public readonly TestDb Db = new TestDb();
+    public readonly TestDb Db;
     public long DoctorId, ClinicA, ClinicB, BrandId;
     public long ChildId, Dose1Id, Dose2Id, Schedule1Id, Schedule2Id;
     public static readonly DateTime Today = VaccineAPI.Pkt.Today();
     public static readonly DateTime Expiry = new DateTime(2035, 1, 1);
 
-    public StockWorld()
+    public StockWorld(bool noCaseLots = false)
     {
+        Db = new TestDb(noCaseLots);
         using var db = Db.NewContext();
         db.BypassInventoryWriterCheck = true;   // fixture seeding
         var user = new User { MobileNumber = "3000000001", Password = "x", UserType = "DOCTOR", CountryCode = "92" };

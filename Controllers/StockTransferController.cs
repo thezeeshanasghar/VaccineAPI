@@ -46,6 +46,9 @@ namespace VaccineAPI.Controllers
             if (dto.FromClinicId == dto.ToClinicId)
                 return Ok(new { IsSuccess = false, Message = "Source and destination clinics must be different" });
 
+            var tooMany = InventoryTransactionService.OverLimit(dto.Items.Select(i => i.Quantity));
+            if (tooMany != null)
+                return Ok(new { IsSuccess = false, Message = tooMany });
             foreach (var item in dto.Items)
             {
                 if (item.Quantity <= 0)
@@ -66,6 +69,8 @@ namespace VaccineAPI.Controllers
             {
                 var fromClinic = await _db.Clinics.FirstOrDefaultAsync(c => c.Id == dto.FromClinicId);
                 var toClinic = await _db.Clinics.FirstOrDefaultAsync(c => c.Id == dto.ToClinicId);
+                if (fromClinic == null || toClinic == null || fromClinic.DoctorId != dto.DoctorId || toClinic.DoctorId != dto.DoctorId)
+                    return Ok(new { IsSuccess = false, Message = "Stock can only be transferred between your own clinics." });
 
                 // Validate every line (and every batch it draws from) before mutating anything. A lot
                 // spanning several batches is drawn earliest-expiry first; one transfer row is written
@@ -139,7 +144,7 @@ namespace VaccineAPI.Controllers
                         ToClinicId = dto.ToClinicId,
                         BrandId = item.BrandId,
                         BatchLot = item.BatchLot,
-                        ExpiryDate = (multi || item.ExpiryDate == null) ? sourceStock.Expiry : item.ExpiryDate,
+                        ExpiryDate = sourceStock.Expiry,   // the same vials: a transfer never changes their expiry
                         Quantity = take,
                         UnitPrice = sourceStock.StockAmount,
                         AwtPercent = 0m,

@@ -4140,6 +4140,8 @@ namespace VaccineAPI.Controllers
                 return new Response<string>(false, "Child not found", null);
             }
 
+            using var tx = _db.Database.BeginTransaction();
+            var inv = new VaccineAPI.Services.InventoryTransactionService(_db);
             var fp = VaccineAPI.Services.PatientDeleteService.Preview(_db, dbChild);
             bool reverse = string.Equals(mode, "reverse", StringComparison.OrdinalIgnoreCase);
             bool keepStock = string.Equals(mode, "keep", StringComparison.OrdinalIgnoreCase);
@@ -4153,7 +4155,7 @@ namespace VaccineAPI.Controllers
                     return new Response<string>(false,
                         "This patient has given doses or invoices. Choose to reverse stock and delete, delete without reversing stock, or deactivate the patient.", null)
                         { RuleCode = "PATIENT_HAS_ENTRIES" };
-                VaccineAPI.Services.PatientDeleteService.Reverse(_db, dbChild, fp, reverse);
+                VaccineAPI.Services.PatientDeleteService.Reverse(_db, dbChild, fp, inv, reverse);
             }
 
             // Audit first, in the same SaveChanges as the delete: who deleted which patient, and the
@@ -4164,12 +4166,13 @@ namespace VaccineAPI.Controllers
 
             // Doses waiting for batch details die with the patient record; consumed batches keep
             // their ledger rows (the vial was really used) unless the doctor chose to reverse them above.
-            new VaccineAPI.Services.InventoryTransactionService(_db).VoidPendingForSchedules(dbChild.Schedules.Select(x => x.Id));
+            inv.VoidPendingForSchedules(dbChild.Schedules.Select(x => x.Id));
             _db.Schedules.RemoveRange(dbChild.Schedules);
             _db.FollowUps.RemoveRange(dbChild.FollowUps);
             if (dbChild.User.Childs.Count == 1) _db.Users.Remove(dbChild.User);
             _db.Childs.Remove(dbChild);
-            _db.SaveChanges();
+            inv.SaveAndAssert();
+            tx.Commit();
             return new Response<string>(true, fp.HasFootprint
                 ? (keepStock ? "Patient deleted. Stock was not changed. Payments stay in Payment Reconciliation until you cancel them."
                 : "Stock restored and patient deleted. Payments stay in Payment Reconciliation until you cancel them.")

@@ -227,7 +227,13 @@ public class RedTeamFixTests
         w.CreateBill(w.ClinicA, 0, Kit.Line(w.BrandId, "L1", 10, 10));
         Assert.True(w.Transfer(w.ClinicA, w.ClinicB, Kit.XItem(w.BrandId, "L1", 4)).IsSuccess);
         int xferBillId; using (var db = w.NewContext()) xferBillId = db.Bills.Single(b => b.BillNo.StartsWith("XFER-")).Id;
-        Assert.True(w.EditBill(xferBillId, w.ClinicB, 0, Kit.Line(w.BrandId, "L1", 4, 10), Kit.Line(w.BrandId, "LNEW", 3, 10)).IsSuccess);
+        // an extra line from before 2026-12-31, when a bill edit could still add one to a transfer's bill
+        using (var db = w.NewContext())
+        {
+            var inventory = new InventoryTransactionService(db);
+            inventory.PostPurchaseLine(w.DoctorId, w.ClinicB, xferBillId, w.BrandId, 3, 10, "LNEW", StockWorld.Expiry, StockWorld.Today).GetAwaiter().GetResult();
+            inventory.SaveAndAssert();
+        }
         Assert.True(w.DeleteTransfer(w.TransferIds().Single()).IsSuccess);
         using var chk = w.NewContext();
         Assert.True(chk.Bills.Any(b => b.Id == xferBillId), "the bill carrying live stock must stay");

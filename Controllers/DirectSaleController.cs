@@ -56,6 +56,9 @@ namespace VaccineAPI.Controllers
                     return Ok(new { IsSuccess = false, Message = "Selected PA is not valid for this doctor." });
             }
 
+            var tooMany = InventoryTransactionService.OverLimit(dto.Items.Select(i => i.Quantity));
+            if (tooMany != null)
+                return Ok(new { IsSuccess = false, Message = tooMany });
             foreach (var item in dto.Items)
             {
                 if (item.Quantity <= 0)

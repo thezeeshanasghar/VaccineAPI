@@ -60,6 +60,10 @@ namespace VaccineAPI.Controllers
             if (!guard.allowed)
                 return Ok(new { IsSuccess = false, Message = guard.error });
 
+            var tooMany = VaccineAPI.Services.InventoryTransactionService.OverLimit(dto.Lines.Select(l => l.Quantity));
+            if (tooMany != null)
+                return Ok(new { IsSuccess = false, Message = tooMany });
+
             var replay = VaccineAPI.Services.Idempotency.TryReplay(_db, dto.DoctorId, dto.ClientRequestId, "stock.openingbalance");
             if (replay != null) return replay;
 
@@ -1088,18 +1092,14 @@ namespace VaccineAPI.Controllers
                     case InventoryTransactionType.Purchase:
                     case InventoryTransactionType.BillEdit:
                     case InventoryTransactionType.BillReverse:
+                    case InventoryTransactionType.SplitConsumed:   // cancels the Purchase row written with it for the same units
                         m.Purchased += r.QuantityDelta;
                         break;
-                    case InventoryTransactionType.AdjustIncrease:
-                    case InventoryTransactionType.AdjustLoss:
-                    case InventoryTransactionType.AdjustReverse:
-                    case InventoryTransactionType.OpeningBalance:
-                    case InventoryTransactionType.TwinCorrection:
-                        m.Adjusted += r.QuantityDelta;
-                        break;
-                    // SplitConsumed nets to zero (out of one batch, into another) → no report impact.
-                    // BatchCorrection / Migration* carry QuantityDelta = 0 → no impact.
+                    // AdjustIncrease / AdjustLoss / AdjustReverse / OpeningBalance / TwinCorrection, write-offs
+                    // (Wastage, Expiry), Migration* corrections, and any type added later: a movement must
+                    // always land in some column, or the closing figure stops matching the shelf.
                     default:
+                        m.Adjusted += r.QuantityDelta;
                         break;
                 }
             }

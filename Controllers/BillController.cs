@@ -117,7 +117,7 @@ namespace VaccineAPI.Controllers
                     BatchLot = s.BatchLot ?? "",
                     Expiry = s.Expiry,
                     Quantity = s.OriginalQuantity,
-                    UnitPrice = s.StockAmount,
+                    UnitPrice = NetUnitPrice(s.StockAmount, awtPercent),
                     LineTotal = Math.Round(s.OriginalQuantity * s.StockAmount, 2)
                 };
             }).ToList();
@@ -140,6 +140,17 @@ namespace VaccineAPI.Controllers
             return Ok(new { IsSuccess = true, ResponseData = dto });
         }
 
+        // The price before AWT, as it was typed. The edit page posts this value back with AwtPercent and the
+        // server adds AWT again, so sending the stored (AWT-inclusive) cost raised it on every save. Two decimals
+        // when that gives the stored cost back exactly, otherwise four.
+        private static decimal NetUnitPrice(decimal stockAmount, decimal awtPercent)
+        {
+            if (awtPercent <= 0) return stockAmount;
+            decimal factor = 1 + awtPercent / 100;
+            decimal two = Math.Round(stockAmount / factor, 2);
+            return Math.Round(two * factor, 2) == Math.Round(stockAmount, 2) ? two : Math.Round(stockAmount / factor, 4);
+        }
+
         // POST /api/bill
         [HttpPost]
         public async Task<IActionResult> Create([FromBody] BillCreateDTO dto)
@@ -155,6 +166,10 @@ namespace VaccineAPI.Controllers
 
             if (dto.Lines.Any(l => l.Quantity <= 0 || l.UnitPrice <= 0))
                 return Ok(new { IsSuccess = false, Message = "Each line item must have quantity and price greater than 0. Remove the row instead of zeroing it." });
+
+            var tooMany = InventoryTransactionService.OverLimit(dto.Lines.Select(l => l.Quantity));
+            if (tooMany != null)
+                return Ok(new { IsSuccess = false, Message = tooMany });
 
             // Including pending doses in a batch is a doctor decision: PA and Manager requests cannot do it.
             if ((dto.PaId.HasValue || dto.ManagerId.HasValue) && (dto.ClaimUnbatchedUseIds != null && dto.ClaimUnbatchedUseIds.Count > 0))
@@ -266,12 +281,18 @@ namespace VaccineAPI.Controllers
             if (!CallerGuard.OwnsDoctor(bill.DoctorId))
                 return Ok(new { IsSuccess = false, Message = "This record belongs to another practice." });
 
+            // A line that already holds more than the limit may stay as it is, so the rest of an old bill can be edited.
+            var tooMany = InventoryTransactionService.OverLimit(dto.Lines
+                .Where(l => !bill.Stocks.Any(s => s.BrandId == l.BrandId && s.OriginalQuantity == l.Quantity)).Select(l => l.Quantity));
+            if (tooMany != null)
+                return Ok(new { IsSuccess = false, Message = tooMany });
+
             // Any old line being removed (not present in dto.Lines by Brand+Batch+Expiry) that still
             // has consumed units must be split off via /split-consumed first — otherwise that
             // purchase-cost history would be silently lost.
             var removedWithConsumption = bill.Stocks.Where(stock =>
                 stock.Quantity < stock.OriginalQuantity &&
-                !dto.Lines.Any(l => l.BrandId == stock.BrandId && l.BatchLot == stock.BatchLot && l.Expiry == stock.Expiry)
+                !dto.Lines.Any(l => l.BrandId == stock.BrandId && InventoryTransactionService.SameLot(l.BatchLot, stock.BatchLot) && l.Expiry == stock.Expiry)
             ).ToList();
             if (removedWithConsumption.Count > 0)
             {
@@ -464,6 +485,9 @@ namespace VaccineAPI.Controllers
             if (stock == null)
                 return Ok(new { IsSuccess = false, Message = "Stock line not found for this bill" });
 
+            if (await _db.StockTransfers.AnyAsync(t => t.BillId == billId))
+                return Ok(new { IsSuccess = false, Message = "This bill was made by a stock transfer, not a purchase, so its used units cannot be split into a purchase bill." });
+
             int consumed = stock.OriginalQuantity - stock.Quantity;
             if (consumed <= 0)
                 return Ok(new { IsSuccess = false, Message = "No consumed units on this line" });
@@ -549,6 +573,9 @@ namespace VaccineAPI.Controllers
 
             if (!CallerGuard.OwnsDoctor(bill.DoctorId))
                 return Ok(new { IsSuccess = false, Message = "This record belongs to another practice." });
+
+            if (await _db.StockTransfers.AnyAsync(t => t.BillId == id))
+                return Ok(new { IsSuccess = false, Message = "This bill was made by a stock transfer. Undo the transfer instead, so the units go back to the clinic they came from." });
 
             // Legacy-data guard: a bill with money paid but no Stock rows of its own has nothing
             // here to structurally reverse (its purchase was never recorded against this bill —

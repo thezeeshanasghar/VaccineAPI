@@ -276,11 +276,10 @@ namespace VaccineAPI.Controllers
                          && t.ConsumesStock && t.QuantityDelta < 0
                          && !_db.Schedules.Any(s => s.Id == t.SourceId))
                 .OrderByDescending(t => t.Id).Take(500).ToList();
-            var ids = gives.Select(g => (long?)g.Id).ToList();
-            var reversed = new HashSet<long?>(_db.InventoryTransactions
-                .Where(t => t.ReversesTransactionId != null && ids.Contains(t.ReversesTransactionId))
-                .Select(t => t.ReversesTransactionId).ToList());
-            var live = gives.Where(g => !reversed.Contains(g.Id)).ToList();
+            // The same rule the restore below uses, so nothing is listed that was already put back.
+            var inv = new VaccineAPI.Services.InventoryTransactionService(_db);
+            var liveGives = inv.LiveGives(gives.Select(g => g.SourceId).Distinct().ToList());
+            var live = gives.Where(g => liveGives.TryGetValue(g.SourceId, out var newest) && newest.Id == g.Id && inv.ReturnsStock(g)).ToList();
             var brandIds = live.Select(g => g.BrandId).Distinct().ToList();
             var brandNames = _db.Brands.Where(b => brandIds.Contains(b.Id)).ToList().ToDictionary(b => b.Id, b => b.Name ?? "");
             var clinicNames = _db.Clinics.Where(c => c.DoctorId == doctorId).ToDictionary(c => c.Id, c => c.Name ?? "");
@@ -312,7 +311,8 @@ namespace VaccineAPI.Controllers
                 return Ok(new { IsSuccess = false, Message = "No stock movement found for that dose." });
             var inv = new VaccineAPI.Services.InventoryTransactionService(_db);
             if (!inv.HasLiveGive(scheduleId))
-                return Ok(new { IsSuccess = false, Message = "That stock was already restored." });
+                return Ok(new { IsSuccess = false, Message = "That stock was already restored, or was used before the last stock reset." });
+            using var tx = _db.Database.BeginTransaction();
             inv.UnadministerSync(doctorId, give.ClinicId, give.BrandId, scheduleId, Pkt.Today());
             _db.PaActivityLogs.Add(new PaActivityLog
             {
@@ -323,7 +323,8 @@ namespace VaccineAPI.Controllers
                 Notes = Newtonsoft.Json.JsonConvert.SerializeObject(new { scheduleId, give.BrandId, give.BatchLot, give.EventDate }),
                 ActionDate = DateTime.UtcNow
             });
-            _db.SaveChanges();
+            inv.SaveAndAssert();
+            tx.Commit();
             return Ok(new { IsSuccess = true, Message = "Stock restored." });
         }
 

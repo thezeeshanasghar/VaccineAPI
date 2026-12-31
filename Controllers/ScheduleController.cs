@@ -343,13 +343,14 @@ namespace VaccineAPI.Controllers
         [Owns(OwnerKind.Schedule, "Id")]
         [HttpPut("child-schedule")]
         public Response<ScheduleDTO> Update(ScheduleDTO scheduleDTO)
-            => OneUngiveAtATime(scheduleDTO, () =>
+            => OneAtATimePerChild(scheduleDTO, () =>
                 InOneTransaction(() => { IdentityBinding.Bind(_db, scheduleDTO); return UpdateCore(scheduleDTO); }, scheduleDTO));
 
         // An ungive changes the invoice total (DoctorUngive), so two for the same child run one after the other.
-        private Response<ScheduleDTO> OneUngiveAtATime(ScheduleDTO dto, Func<Response<ScheduleDTO>> work)
+        // Gives too: two people giving the same dose at once (with different brands, or at different clinics) each
+        // saw it as not given and each took a unit, and only one of the two could ever be put back.
+        private Response<ScheduleDTO> OneAtATimePerChild(ScheduleDTO dto, Func<Response<ScheduleDTO>> work)
         {
-            if (dto.IsDone) return work();
             var childId = _db.Schedules.AsNoTracking().Where(x => x.Id == dto.Id).Select(x => x.ChildId).FirstOrDefault();
             lock (DoctorUngive.LockFor(childId)) return work();
         }
@@ -593,7 +594,7 @@ namespace VaccineAPI.Controllers
                 {
                     return new Response<ScheduleDTO>(false, "Schedule not found", null);
                 }
-                BrandAmount dbBrandInventory2 = null;
+                long rollbackDoctorId = scheduleDTO.DoctorId;
                 var rollbackClinicId = onlineClinicId;
 
                 if (inventoryEnabled)
@@ -714,41 +715,13 @@ namespace VaccineAPI.Controllers
                     if (inventoryEnabled && wasGiven && previousBrandId.HasValue)
                     {
                         rollbackClinicId = ResolveClinicIdForUngive(dbSchedule, scheduleDTO.DoctorId, onlineClinicId, scheduleDTO.PaId);
-                        var rollbackDoctorId = _db.Clinics
+                        // The give's own ledger row says which batch, clinic and doctor to put the unit back to. A
+                        // missing counter row (or clinic owner) is no reason to refuse: the service creates it.
+                        rollbackDoctorId = _db.Clinics
                             .Where(c => c.Id == rollbackClinicId)
                             .Select(c => c.DoctorId)
                             .FirstOrDefault();
-
-                        if (rollbackDoctorId <= 0)
-                        {
-                            return new Response<ScheduleDTO>(
-                                false,
-                                $"Unable to resolve inventory owner doctor for rollback clinic {rollbackClinicId}.",
-                                null
-                            );
-                        }
-
-                        dbBrandInventory2 = _db.BrandAmounts
-                            .Where(
-                                b =>
-                                    b.BrandId == previousBrandId
-                                    && b.DoctorId == rollbackDoctorId
-                                    && b.ClinicId == rollbackClinicId
-                            )
-                            .FirstOrDefault();
-                    }
-
-                    if (inventoryEnabled && wasGiven && previousBrandId.HasValue && dbBrandInventory2 == null)
-                    {
-                        return new Response<ScheduleDTO>(
-                            false,
-                            BuildInventoryContextMessage(
-                                "Inventory row not found for previous brand",
-                                previousBrandId,
-                                rollbackClinicId
-                            ),
-                            null
-                        );
+                        if (rollbackDoctorId <= 0) rollbackDoctorId = scheduleDTO.DoctorId;
                     }
 
                     // The dose/stock reversal below happens instantly regardless of actor — that
@@ -833,24 +806,17 @@ namespace VaccineAPI.Controllers
                     }
 
                     ScheduleDTO newData2 = _mapper.Map<ScheduleDTO>(dbSchedule);
-                    if (inventoryEnabled && dbBrandInventory2 != null)
+                    if (wasGiven && previousBrandId.HasValue)
                     {
-                        if (wasGiven && previousBrandId.HasValue)
-                        {
-                            // scheduleDTO.GivenDate isn't sent on an ungive request — use the
-                            // dose's own recorded given date for the ledger event.
-                            var ungiveEventDate = scheduleDTO.GivenDate ?? dbSchedule.GivenDate ?? DateTime.UtcNow;
-                            _inventory.UnadministerSync(dbBrandInventory2.DoctorId, rollbackClinicId,
-                                previousBrandId.Value, dbSchedule.Id, ungiveEventDate, scheduleDTO.PaId);
-                        }
-                    }
-                    else if (!inventoryEnabled && wasGiven && previousBrandId.HasValue && _inventory.HasLiveGive(dbSchedule.Id))
-                    {
+                        // Dated from the give it undoes, not from this request.
+                        if (inventoryEnabled)
+                            _inventory.UnadministerSync(rollbackDoctorId, rollbackClinicId,
+                                previousBrandId.Value, dbSchedule.Id, Pkt.Today(), scheduleDTO.PaId);
                         // Inventory was switched off after this dose consumed stock: the recorded
                         // movement must still be reversed (it carries its own batch and clinic).
-                        var ungiveEventDate = scheduleDTO.GivenDate ?? dbSchedule.GivenDate ?? DateTime.UtcNow;
-                        _inventory.UnadministerSync(scheduleDTO.DoctorId, dbSchedule.Child?.ClinicId ?? 0,
-                            previousBrandId.Value, dbSchedule.Id, ungiveEventDate, scheduleDTO.PaId);
+                        else if (_inventory.HasLiveGive(dbSchedule.Id))
+                            _inventory.UnadministerSync(scheduleDTO.DoctorId, dbSchedule.Child?.ClinicId ?? 0,
+                                previousBrandId.Value, dbSchedule.Id, Pkt.Today(), scheduleDTO.PaId);
                     }
                     // Step 6: take back the due-date push this give caused on the later doses.
                     if (ungivenFromDate.HasValue)
@@ -864,7 +830,7 @@ namespace VaccineAPI.Controllers
                     // Runs inside the request-wide transaction opened by Update() — committed or rolled back as one.
                     try
                     {
-                        _inventory.SaveAndAssert();
+                        _inventory.SaveDose();
                     }
                     catch (DbUpdateConcurrencyException)
                     {
@@ -893,50 +859,26 @@ namespace VaccineAPI.Controllers
                             .Select(c => c.DoctorId)
                             .FirstOrDefault();
 
-                        if (brandChangeRollbackDoctorId <= 0)
-                        {
-                            return new Response<ScheduleDTO>(
-                                false,
-                                $"Unable to resolve inventory owner doctor for rollback clinic {brandChangeRollbackClinicId}.",
-                                null
-                            );
-                        }
+                        if (brandChangeRollbackDoctorId <= 0) brandChangeRollbackDoctorId = scheduleDTO.DoctorId;
 
-                        var previousBrandInventory = _db.BrandAmounts
-                            .Where(
-                                b =>
-                                    b.BrandId == previousBrandId
-                                    && b.DoctorId == brandChangeRollbackDoctorId
-                                    && b.ClinicId == brandChangeRollbackClinicId
-                            )
-                            .FirstOrDefault();
-
-                        if (previousBrandInventory == null)
-                        {
-                            return new Response<ScheduleDTO>(
-                                false,
-                                BuildInventoryContextMessage(
-                                    "Inventory row not found for previous brand",
-                                    previousBrandId,
-                                    brandChangeRollbackClinicId
-                                ),
-                                null
-                            );
-                        }
-
-                        var brandChangeEventDate = dbSchedule.GivenDate ?? scheduleDTO.GivenDate ?? DateTime.UtcNow;
                         _inventory.UnadministerSync(brandChangeRollbackDoctorId, brandChangeRollbackClinicId,
-                            previousBrandId.Value, dbSchedule.Id, brandChangeEventDate, scheduleDTO.PaId);
+                            previousBrandId.Value, dbSchedule.Id, Pkt.Today(), scheduleDTO.PaId);
 
                         // Runs inside the request-wide transaction opened by Update() — committed or rolled back as one.
                         try
                         {
-                            _inventory.SaveAndAssert();
+                            _inventory.SaveDose();
                         }
                         catch (DbUpdateConcurrencyException)
                         {
                             return new Response<ScheduleDTO>(false, "Inventory was updated by another action just now. Please retry.", null);
                         }
+                    }
+                    else if (!inventoryEnabled && previousBrandId.HasValue && _inventory.HasLiveGive(dbSchedule.Id))
+                    {
+                        // Inventory was switched off after the first brand took a unit: that unit still comes back.
+                        _inventory.UnadministerSync(scheduleDTO.DoctorId, dbSchedule.Child?.ClinicId ?? 0,
+                            previousBrandId.Value, dbSchedule.Id, Pkt.Today(), scheduleDTO.PaId);
                     }
 
                     // Now treat this exactly like a fresh give for the NEW brand — same decision
@@ -1030,7 +972,7 @@ namespace VaccineAPI.Controllers
                         // Runs inside the request-wide transaction opened by Update() — committed or rolled back as one.
                         try
                         {
-                            _inventory.SaveAndAssert();
+                            _inventory.SaveDose();
                         }
                         catch (DbUpdateConcurrencyException)
                         {
@@ -1129,7 +1071,7 @@ namespace VaccineAPI.Controllers
                         dbSchedule.Validity = scheduleDTO.Validity;
 
                         ScheduleDTO newData1 = _mapper.Map<ScheduleDTO>(dbSchedule);
-                        _inventory.SaveAndAssert();
+                        _inventory.SaveDose();
                         return new Response<ScheduleDTO>(true, "congratulations", newData1)
                         { GraceApplied = graceApplied, GraceMessage = graceMessage };
                     }
@@ -1361,7 +1303,7 @@ namespace VaccineAPI.Controllers
                     UngiveReversalGuard.RelinkOnRegive(_db, dbSchedule);
                 if (wasGiven != dbSchedule.IsDone)
                     AuditGiveOrUngive(new[] { dbSchedule }, dbSchedule.IsDone, giveAssignmentId, scheduleDTO);
-                _inventory.SaveAndAssert();
+                _inventory.SaveDose();
                 return new Response<ScheduleDTO>(true, "congratulations", newData)
                 { GraceApplied = graceApplied, GraceMessage = graceMessage };
             }
@@ -2510,9 +2452,8 @@ namespace VaccineAPI.Controllers
             );
         }
 
-        // Restores stock for one dose being ungiven through the bulk endpoint. Returns a failure
-        // response, or null when the restore succeeded (or there was nothing to restore).
-        private Response<ScheduleDTO>? BulkUngiveRestore(Schedule schedule, ScheduleDTO scheduleDTO, long previousBrandId)
+        // Restores stock for one dose being ungiven through the bulk endpoint. Never refuses.
+        private void BulkUngiveRestore(Schedule schedule, ScheduleDTO scheduleDTO, long previousBrandId)
         {
             var ungiveClinicId = ResolveClinicIdForUngive(schedule, scheduleDTO.DoctorId,
                 schedule.Child != null ? schedule.Child.ClinicId : 0, scheduleDTO.PaId);
@@ -2527,43 +2468,24 @@ namespace VaccineAPI.Controllers
                         .Select(c => c.DoctorId)
                         .FirstOrDefault();
 
-                    if (ungiveDoctorId <= 0)
-                    {
-                        return new Response<ScheduleDTO>(false,
-                            $"Unable to resolve inventory owner doctor for rollback clinic {ungiveClinicId} (schedule {schedule.Id}).", null);
-                    }
-
-                    var ungiveInventory = _db.BrandAmounts
-                        .Where(b => b.BrandId == previousBrandId
-                                 && b.DoctorId == ungiveDoctorId
-                                 && b.ClinicId == ungiveClinicId)
-                        .FirstOrDefault();
-
-                    if (ungiveInventory == null)
-                    {
-                        // Never silently skip a stock restore — that leaves the dose
-                        // ungiven with nothing credited back, a permanent invisible gap.
-                        return new Response<ScheduleDTO>(false,
-                            $"Inventory row not found for brand {previousBrandId} at clinic {ungiveClinicId} (schedule {schedule.Id}).", null);
-                    }
-
-                    // UnadministerBulkSync mirrors the original give (restores
-                    // only if that give actually consumed); safe to call even
-                    // for OHF/historical/pre-reset gives (it no-ops the stock).
-                    // scheduleDTO.GivenDate isn't sent on an ungive request — use the
-                    // dose's own recorded given date for the ledger event.
-                    var ungiveEventDate = scheduleDTO.GivenDate ?? schedule.GivenDate ?? DateTime.UtcNow;
-                    _inventory.UnadministerBulkSync(ungiveInventory, ungiveClinicId, previousBrandId, schedule.Id, ungiveEventDate, scheduleDTO.PaId);
+                    // Mirrors the original give (restores only if that give took a unit), dated from it.
+                    // A missing counter row is no reason to refuse the ungive: the service creates it.
+                    _inventory.UnadministerSync(ungiveDoctorId > 0 ? ungiveDoctorId : scheduleDTO.DoctorId, ungiveClinicId,
+                        previousBrandId, schedule.Id, Pkt.Today(), scheduleDTO.PaId);
+                    return;
                 }
             }
-        
-            return null;
+
+            // Inventory was switched off after this dose took a unit (or its clinic can no longer be resolved):
+            // the recorded movement carries its own batch and clinic, so it is still reversed. Same as a single ungive.
+            if (_inventory.HasLiveGive(schedule.Id))
+                _inventory.UnadministerSync(scheduleDTO.DoctorId, ungiveClinicId, previousBrandId, schedule.Id, Pkt.Today(), scheduleDTO.PaId);
         }
 
         [Owns(OwnerKind.Child, "ChildId")]
         [HttpPut("update-bulk-injection")]
         public Response<ScheduleDTO> UpdateBulkInjection(ScheduleDTO scheduleDTO)
-            => OneUngiveAtATime(scheduleDTO, () =>
+            => OneAtATimePerChild(scheduleDTO, () =>
                 InOneTransaction(() => { IdentityBinding.Bind(_db, scheduleDTO); return UpdateBulkInjectionCore(scheduleDTO); }, scheduleDTO));
 
         private Response<ScheduleDTO> UpdateBulkInjectionCore(ScheduleDTO scheduleDTO)
@@ -3154,8 +3076,7 @@ namespace VaccineAPI.Controllers
                         // hard failure instead, matching the single-give/ungive path's own contract.
                         if (wasIsDone == true && scheduleDTO.IsDone == false && previousBrandId.HasValue)
                         {
-                            var bulkUngiveErr = BulkUngiveRestore(schedule, scheduleDTO, previousBrandId.Value);
-                            if (bulkUngiveErr != null) return bulkUngiveErr;
+                            BulkUngiveRestore(schedule, scheduleDTO, previousBrandId.Value);
                         }
 
                         // Give transition: dose was not given before, now being given.
@@ -3260,8 +3181,7 @@ namespace VaccineAPI.Controllers
                 // the stock must still come back, exactly as when brands are sent.
                 if (!bulkBrandEntryHandled && wasIsDone == true && scheduleDTO.IsDone == false && schedule.BrandId.HasValue)
                 {
-                    var bulkUngiveErr2 = BulkUngiveRestore(schedule, scheduleDTO, schedule.BrandId.Value);
-                    if (bulkUngiveErr2 != null) return bulkUngiveErr2;
+                    BulkUngiveRestore(schedule, scheduleDTO, schedule.BrandId.Value);
                 }
 
                 // Only reschedule future doses for non-infinite vaccines. Skipped for a disease
@@ -3337,7 +3257,7 @@ namespace VaccineAPI.Controllers
             // Runs inside the request-wide transaction opened by Update() — committed or rolled back as one.
             try
             {
-                _inventory.SaveAndAssert();
+                _inventory.SaveDose();
             }
             catch (DbUpdateConcurrencyException)
             {

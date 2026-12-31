@@ -49,6 +49,7 @@ namespace VaccineAPI.Models
         private void CheckInventoryWriters()
         {
             if (BypassInventoryWriterCheck) return;
+            RefuseInventoryDeletes();
             var violations = new System.Collections.Generic.List<string>();
             foreach (var e in ChangeTracker.Entries())
             {
@@ -69,6 +70,19 @@ namespace VaccineAPI.Models
             VaccineAPI.Services.InventoryTransactionService.OnInvariantViolation?.Invoke(msg);
             if (EnforceSingleInventoryWriter)
                 throw new VaccineAPI.Services.InventoryInvariantException(msg);
+        }
+
+        // Batches and ledger rows are never deleted by any code path, whatever the switch above says. Deleting them
+        // (a bill edit and a transfer undo once did, before 27 Aug 2026) leaves movements that point at nothing.
+        private void RefuseInventoryDeletes()
+        {
+            var gone = ChangeTracker.Entries().Where(e => e.State == EntityState.Deleted)
+                .Select(e => e.Entity is Stock st ? $"batch {st.Id}" : e.Entity is InventoryTransaction tx ? $"ledger row {tx.Id}" : null)
+                .Where(x => x != null).ToList();
+            if (gone.Count == 0) return;
+            var msg = "INVENTORY DELETE REFUSED: " + string.Join(", ", gone) + ". Reverse the movement instead.";
+            VaccineAPI.Services.InventoryTransactionService.OnInvariantViolation?.Invoke(msg);
+            throw new VaccineAPI.Services.InventoryInvariantException(msg);
         }
 
         private static bool Touched(Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry e, params string[] props)

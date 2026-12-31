@@ -18,12 +18,16 @@ builder.Services.AddHostedService<VaccineAPI.Services.PaymentProofCleanupService
 
 // Inventory safety switches (appsettings "Inventory": {...}).
 //  StrictInvariants        : true = a batch whose quantity disagrees with its ledger rows aborts the
-//                            request; false (default until legacy drift is corrected) = it is only logged.
+//                            request, doses included; false (default) = it is only logged. Keep it false on live:
+//                            a dose given or ungiven must never be refused over stock. RefuseNewDrift covers the rest.
+//  RefuseNewDrift          : true (default) = a request that would itself make a batch disagree with its ledger is
+//                            refused. Damage that was already there never blocks anything.
 //  EnforceSingleWriter     : true = any inventory write that did not come from the inventory service is
 //                            refused at SaveChanges; false (default) = it is only logged.
 //  ExcludeExpiredFromFefo  : true (default) = an expired batch is never picked for a give; the expiry date
 //                            itself is still usable (the last valid day).
 VaccineAPI.Services.InventoryTransactionService.StrictInvariants = builder.Configuration.GetValue<bool>("Inventory:StrictInvariants");
+VaccineAPI.Services.InventoryTransactionService.RefuseNewDrift = builder.Configuration.GetValue<bool?>("Inventory:RefuseNewDrift") ?? true;
 // An expiry date is the LAST day a batch may be used; an expired batch is never given. On unless config says otherwise.
 VaccineAPI.Services.InventoryTransactionService.ExcludeExpiredFromFefo = builder.Configuration.GetValue<bool?>("Inventory:ExcludeExpiredFromFefo") ?? true;
 VaccineAPI.Models.Context.EnforceSingleInventoryWriter = builder.Configuration.GetValue<bool>("Inventory:EnforceSingleWriter");

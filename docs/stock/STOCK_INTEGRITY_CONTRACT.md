@@ -28,3 +28,9 @@ Rules that hold for every transaction type:
 | Claim a pending dose | Batch `-1` per dose | `Administer -1` per dose on the chosen batch | Recomputed | All doses or none | Ungive of the dose restores the batch | Refused if the batch holds fewer units than doses selected |
 | Dismiss a pending dose (doctor only) | No change | Zero-delta note with the reason | No change | n/a | n/a | n/a |
 | Reconcile / correct-drift | No change | Zero-delta note `BA_REPROJECTED` per counter changed | Rebuilt from batches | Nothing saved | n/a | n/a |
+
+## Owner rules, 31 Dec 2026
+
+- Every quantity is a whole number of units. 1.1 is refused, never rounded. Only prices have decimals.
+- At most 5,000 units on one line of a bill, adjustment, write-off, opening balance, sale or transfer. A bill line that already holds more may stay.
+- A bill made by a transfer cannot get a new line. More stock is a new transfer.

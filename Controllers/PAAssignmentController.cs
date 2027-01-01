@@ -2071,7 +2071,7 @@ namespace VaccineAPI.Controllers
         }
 
         // GET /api/PAAssignment/active/{doctorId}
-        // Returns all active (non-completed, non-cancelled) assignments for a doctor today
+        // Returns all active (not completed, not cancelled, cash not confirmed) assignments for a doctor
         [HttpGet("active/{doctorId}")]
         public async Task<IActionResult> GetActiveForDoctor(long doctorId)
         {
@@ -2081,10 +2081,13 @@ namespace VaccineAPI.Controllers
             // (same !IsCompleted && !IsCancelled, no date filter). That mismatch showed as
             // "Not assigned to a PA" on the child's vaccine page with Assign PA then failing —
             // confirmed live on 112 children. Now matches Create's own check exactly.
+            // IsCashConfirmedByDoctor: once the doctor confirmed the cash the visit is settled, even when the row was
+            // never closed (SQL clears, confirms before 2026-08-26). 20 such rows kept showing "With PA" (2027-01-01).
             var raw = await _db.PAAssignments
                 .Where(a => a.DoctorId == doctorId
                          && !a.IsCompleted
-                         && !a.IsCancelled)
+                         && !a.IsCancelled
+                         && !a.IsCashConfirmedByDoctor)
                 .ToListAsync();
 
             var childIds = raw.Select(a => a.ChildId).Distinct().ToList();

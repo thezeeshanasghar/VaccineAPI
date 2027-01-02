@@ -4112,6 +4112,13 @@ namespace VaccineAPI.Controllers
                         {
                             if (i != 0)
                             {
+                                // A dose already given is history, not a plan: leave it, and space the
+                                // next dose from the day it was given (same as the give cascade, BUG-6).
+                                if (TargetSchedule.IsDone)
+                                {
+                                    previousDate = (TargetSchedule.GivenDate ?? TargetSchedule.Date).Date;
+                                    continue;
+                                }
                                 // BUG-3: a null MinGap has no floor — advance the anchor and
                                 // leave this dose in place (mirrors the give-cascade guard).
                                 if (!MinGap.HasValue)
